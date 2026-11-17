@@ -12,9 +12,17 @@ ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.
 
 Third-party components retain their own copyright notices and licenses.
-The notices in third-party/notices are reproduced from their distributions;
+The current build 13 application uses Apple system frameworks and does not
+bundle the legacy Python USB helper or its third-party runtime. Apple system
+frameworks are supplied by macOS, not redistributed in this application.
+
+Legacy sources and license material remain in the repository for historical
+versions. The notices in third-party/notices are reproduced from their distributions;
 this project does not relicense those components. See THIRD_PARTY_NOTICES.md
 and docs/DEPENDENCIES.md for the inventory and source-distribution procedure.
+
+The following upstream acknowledgments apply to historical distributions
+containing Pillow, not to an assertion that build 13 bundles those libraries:
 
 This software is based in part on the work of the Independent JPEG Group.
 This software uses the FreeType Project (https://www.freetype.org/).

@@ -4,6 +4,9 @@ import importlib.util
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
+
+from native_bundle_fixture import NativeBundleTestCase
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -93,6 +96,58 @@ class DistributionTests(unittest.TestCase):
         with patch.object(DIST, "run", return_value=b"Status: signed by an untrusted certificate\n"):
             with self.assertRaisesRegex(ValueError, "not reported as trusted"):
                 DIST.verify_package(Path("fixture.pkg"), "test", b"test")
+
+
+class SubmissionPayloadTests(NativeBundleTestCase):
+    def verify(self, grants=None, details=None):
+        details = details if details is not None else "flags=0x10000(runtime)\nTimestamp=fixture\n"
+        with patch.object(DIST.LOCAL, "codesign", return_value=b"") as signature, \
+             patch.object(DIST.LOCAL, "entitlements", side_effect=grants or (lambda path: self.expected)), \
+             patch.object(DIST.subprocess, "run", return_value=SimpleNamespace(stdout="", stderr=details)):
+            count = DIST.verify_submission(self.app, self.expected, SHA, TEAM)
+            for call in signature.call_args_list:
+                self.assertIn(DIST.submission_requirement(SHA, TEAM), call.args)
+            return count
+
+    def test_native_submission_keeps_exact_submission_certificate_checks(self):
+        self.assertEqual(self.verify(), 1)
+
+    def test_native_submission_with_profile_identity_claims(self):
+        self.expected.update({"com.apple.application-identifier": f"{TEAM}.{DIST.BUNDLE_ID}",
+                              "com.apple.developer.team-identifier": TEAM})
+        self.write_entitlements()
+        self.add_file("Contents/embedded.provisionprofile")
+        self.assertEqual(self.verify(), 1)
+
+    def test_rejects_profile_identity_from_another_team(self):
+        self.expected.update({"com.apple.application-identifier": f"OTHER12345.{DIST.BUNDLE_ID}",
+                              "com.apple.developer.team-identifier": "OTHER12345"})
+        self.write_entitlements()
+        with self.assertRaisesRegex(ValueError, "another team"):
+            self.verify()
+
+    def test_submission_verifier_also_rejects_legacy_payload(self):
+        self.add_file("Contents/Resources/USBHelper/iphone-usb-helper")
+        with self.assertRaisesRegex(ValueError, "Unexpected native app payload"):
+            self.verify()
+
+    def test_submission_verifier_also_rejects_requested_sbpl(self):
+        self.expected["com.apple.security.temporary-exception.sbpl"] = ["(allow network-outbound)"]
+        self.write_entitlements()
+        with self.assertRaisesRegex(ValueError, "Unsupported main entitlement"):
+            self.verify()
+
+    def test_submission_requires_runtime_and_timestamp(self):
+        for details in ("flags=0x0\nTimestamp=fixture\n", "flags=0x10000(runtime)\n"):
+            with self.subTest(details=details):
+                with self.assertRaisesRegex(ValueError, "Missing hardened runtime or timestamp"):
+                    self.verify(details=details)
+
+    def test_submission_rejects_unexpected_main_signature_entitlements(self):
+        for changed in (self.app, self.main):
+            with self.subTest(path=changed):
+                with self.assertRaisesRegex(ValueError, "entitlements"):
+                    self.verify(grants=lambda path: {} if path == changed else self.expected)
 
 
 if __name__ == "__main__":

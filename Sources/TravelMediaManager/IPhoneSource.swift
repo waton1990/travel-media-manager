@@ -1,26 +1,23 @@
 import Combine
 import Foundation
+@preconcurrency import ImageCaptureCore
 import TravelArchiveCore
 
-struct ConnectedPhone: Identifiable, Equatable, Decodable, Sendable {
+struct ConnectedPhone: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
 }
 
-/// Uses only USB. No Image Capture catalog session, iCloud fallback, or device
-/// access during initialization. Metadata stays in memory after scanning.
+/// A user-started, USB-only ImageCaptureCore session. The catalog and its file
+/// objects remain alive until import ends; they never survive a reconnection.
 @MainActor
-final class IPhoneSource: ObservableObject {
+final class IPhoneSource: NSObject, ObservableObject {
     @Published private(set) var devices: [ConnectedPhone] = []
     @Published var selectedDeviceID: String? {
         didSet {
             guard selectedDeviceID != oldValue else { return }
-            client.cancel()
-            scannedToken = nil
-            scannedItems = [:]
-            locationGroups = []
-            catalogRevision += 1
-            isReady = selectedDeviceID != nil
+            invalidate("设备选择已改变，请重新扫描。")
+            if camera == nil { isReady = selectedDeviceID.flatMap { cameras[$0] } != nil && !requiresRestart }
         }
     }
     @Published private(set) var statusMessage = "请用数据线连接 iPhone，解锁并信任此 Mac，然后查找设备。"
@@ -28,184 +25,586 @@ final class IPhoneSource: ObservableObject {
     @Published private(set) var isDiscovering = false
     @Published private(set) var catalogRevision = 0
     @Published private(set) var locationGroups: [DevicePlaceGroup] = []
-    private let client = USBHelperClient()
+    private(set) var lastPlaceResolution: PlaceResolutionResult?
+
+    private var browser: ICDeviceBrowser?
+    private var cameras: [String: ICCameraDevice] = [:]
+    private var camera: ICCameraDevice?
     private var discovery: Task<Void, Never>?
+    private var discoveryDeadline: Timer?
+    private var scanContext: CameraScanContext?
+    private var closeDeadline: Timer?
+    private var closeRequestID: UUID?
+    private var generation = 0
+    private var catalogFrozen = false
+    private var openingSession = false
+    private var receivedCompleteCatalog = false
+    private var closingSession = false
+    private var requiresRestart = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var catalogCompletion: ((Result<Void, Error>) -> Void)?
+    private var pendingID: UUID?
+    private var pendingFailure: ((Error) -> Void)?
+    private var requestDeadline: Timer?
+    private var metadataFile: ICCameraFile?
     private var scannedToken: String?
     private var scannedItems: [String: DeviceMediaItem] = [:]
+    private var fileRecords: [String: CameraFileRecord] = [:]
+    private var preparedIDs = Set<String>()
+    private var preparedCheckIDs = Set<String>()
     private let placeResolver = PlaceNameResolver()
-    private(set) var lastPlaceResolution: PlaceResolutionResult?
 
     func start() {
         guard !isDiscovering else { return }
+        guard !requiresRestart else {
+            statusMessage = "设备未确认关闭上次会话。请退出并重新打开应用，再连接手机。"
+            return
+        }
+        invalidate("正在关闭上次手机读取连接…")
+        let discoveryEpoch = generation
         isDiscovering = true
-        statusMessage = "正在查找通过数据线连接的 iPhone…"
         discovery = Task { [weak self] in
             guard let self else { return }
-            defer { self.isDiscovering = false; self.discovery = nil }
-            do {
-                let result: DeviceList = try await client.call("list", timeout: 20)
-                try Task.checkCancellation()
-                devices = result.devices
-                if selectedDeviceID == nil, let first = devices.first { selectedDeviceID = first.id }
-                isReady = selectedDeviceID != nil
-                statusMessage = devices.isEmpty
-                    ? "未发现数据线连接的 iPhone。已有结果仍可查看；归档前请接回手机并解锁。"
-                    : "已找到 iPhone。扫描前请保持手机解锁，并停止使用 iPhone 镜像。"
-            } catch is CancellationError { return }
-            catch { statusMessage = error.localizedDescription }
+            await closeCurrentSession()
+            guard generation == discoveryEpoch else {
+                if !Task.isCancelled { isDiscovering = false }
+                return
+            }
+            guard !Task.isCancelled, !requiresRestart else { isDiscovering = false; return }
+            browser?.stop(); browser?.delegate = nil
+            cameras = [:]; devices = []; selectedDeviceID = nil
+            let next = ICDeviceBrowser()
+            browser = next
+            next.delegate = self
+            next.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue: ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue)!
+            statusMessage = "正在查找通过数据线连接的 iPhone…"
+            discoveryDeadline?.invalidate()
+            discoveryDeadline = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.browser === next else { return }
+                    self.finishDiscovery()
+                }
+            }
+            next.start()
         }
     }
 
     func stop() {
-        discovery?.cancel()
-        client.cancel()
-        selectedDeviceID = nil
-        devices = []
-        isReady = false
+        discovery?.cancel(); discovery = nil
+        discoveryDeadline?.invalidate(); discoveryDeadline = nil
+        browser?.stop(); browser?.delegate = nil; browser = nil
+        isDiscovering = false; cameras = [:]; devices = []
+        if selectedDeviceID != nil { selectedDeviceID = nil }
+        else { invalidate("已关闭手机读取连接。") }
         statusMessage = "已关闭手机读取连接。"
     }
 
     func cancelPendingReads() {
-        client.cancel()
-        scannedToken = nil
-        statusMessage = "已停止手机读取。请重新扫描后再归档。"
+        invalidate("已停止手机读取。请重新扫描后再归档。", error: CancellationError())
+        if camera == nil { isReady = !requiresRestart && selectedDeviceID.flatMap({ cameras[$0] }) != nil }
     }
 
     func scan(request: DeviceArchiveRequest,
               progress: @escaping @Sendable (ScanProgress) -> Void) async throws -> DeviceScanReport {
         try request.validateBasics()
-        guard let deviceID = selectedDeviceID else { throw ArchiveError.invalid("请先选择通过数据线连接的 iPhone。") }
-        scannedToken = nil
-        scannedItems = [:]
-        locationGroups = []
-        statusMessage = "正在读取手机的分类、日期和位置索引；请保持解锁。"
-        lastPlaceResolution = nil
-        do {
-            let response: ScanResponse = try await client.call("scan", arguments: [
-                "deviceID": deviceID, "start": request.start.description, "end": request.end.description,
-                "timeZoneIdentifier": request.timeZoneIdentifier
-            ], timeout: 600, progress: progress)
-            try Task.checkCancellation()
-            guard response.deviceID == deviceID, selectedDeviceID == deviceID, !response.token.isEmpty else {
-                throw ArchiveError.invalid("扫描的 iPhone 与所选设备不一致，请重新扫描。")
+        guard scanContext == nil, pendingID == nil else { throw ArchiveError.invalid("上一次设备读取尚未结束，请稍后重新扫描。") }
+        guard let deviceID = selectedDeviceID, let selected = cameras[deviceID] else {
+            throw ArchiveError.invalid("请先选择通过数据线连接的 iPhone。")
+        }
+        await closeCurrentSession()
+        try Task.checkCancellation()
+        guard !requiresRestart, selectedDeviceID == deviceID, cameras[deviceID] === selected else {
+            throw ArchiveError.invalid("设备连接已经改变，请重新查找设备。")
+        }
+        clearPlan()
+        generation += 1
+        let epoch = generation
+        let context = CameraScanContext()
+        scanContext = context
+        let token = UUID().uuidString
+        camera = selected; selected.delegate = self
+        catalogFrozen = false
+        context.deadline = Timer.scheduledTimer(withTimeInterval: 1800, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == epoch else { return }
+                self.invalidate("全库扫描超时，已取消本次扫描；没有使用不完整的目录。请重新扫描。", notifyRevision: false)
             }
-            let items = try response.items.map { try $0.item() }
-            let assets = try response.assets.map { try $0.asset() }
-            guard Set(items.map(\.id)).count == items.count else { throw ArchiveError.invalid("手机返回了重复文件，请重新扫描。") }
-            var issues = response.issues.map { $0.issue() }
-            // The helper has already closed AFC and StopSession here.
-            statusMessage = "手机索引读取完成，正在整理城市信息；此时可以拔掉数据线。"
-            let resolution = try await placeResolver.resolve(assets: assets, progress: progress)
-            let names = resolution.names
-            let unresolved = assets.filter { $0.coordinate != nil && names[$0.id] == nil }
+        }
+        defer {
+            context.deadline?.invalidate()
+            if scanContext === context { scanContext = nil }
+        }
+        do {
+            let requestedBeforeOpen = supportsOriginalPresentation(selected)
+            if requestedBeforeOpen { selected.mediaPresentation = .originalAssets }
+            try await openCatalog(selected)
+            try checkGeneration(epoch)
+            guard supportsOriginalPresentation(selected) else {
+                throw ArchiveError.invalid("设备未提供可确认的原格式传输模式，本次不能保证原片，已停止扫描。")
+            }
+            // iPhone may advertise HEIF presentation only after the first full
+            // catalog. Reopen after changing it so no converted catalog survives.
+            if !requestedBeforeOpen || selected.mediaPresentation != .originalAssets {
+                catalogFrozen = false
+                selected.mediaPresentation = .originalAssets
+                statusMessage = "正在切换原格式并重新读取完整目录…"
+                await closeCurrentSession()
+                try checkGeneration(epoch)
+                camera = selected; selected.delegate = self
+                selected.mediaPresentation = .originalAssets
+                try await openCatalog(selected)
+            }
+            try checkGeneration(epoch)
+            catalogFrozen = true
+            try requireOriginalSession()
+            let allFiles = try collectFiles(selected)
+            let supported = allFiles.filter { PublicCameraCatalog.kind(filename: filename($0)) != nil }
+            var mapped: [PublicCameraFile] = []
+            var records: [String: CameraFileRecord] = [:]
+            for (index, file) in supported.enumerated() {
+                try checkGeneration(epoch)
+                try requireOriginalSession()
+                guard file.device === selected else { throw ArchiveError.invalid("目录文件不属于当前设备会话，请重新扫描。") }
+                statusMessage = "正在检查全部原件的公开日期和位置元数据：\(index + 1) / \(supported.count)。可随时取消。"
+                progress(ScanProgress(visitedFiles: index + 1, currentFile: filename(file)))
+                let before = CameraFileRecord(file)
+                let metadata = try await readMetadata(file)
+                try checkGeneration(epoch)
+                guard before.matchesIdentity(file) else { throw ArchiveError.invalid("读取元数据时目录文件发生变化，请重新扫描。") }
+                let name = filename(file)
+                guard let kind = PublicCameraCatalog.kind(filename: name) else { throw ArchiveError.invalid("设备文件类型发生变化，请重新扫描。") }
+                let evidence = try PublicCameraMetadata.resolve(metadata: metadata, catalogDate: file.creationDate,
+                    exifDate: file.exifCreationDate, gpsString: file.gpsString,
+                    timeZone: TimeZone(identifier: request.timeZoneIdentifier)!)
+                let id = UUID().uuidString
+                records[id] = CameraFileRecord(file)
+                mapped.append(PublicCameraFile(id: id, name: name, size: file.fileSize, kind: kind,
+                    relatedUUID: file.relatedUUID, evidence: evidence))
+            }
+            try checkGeneration(epoch)
+            try requireOriginalSession()
+            let plan = try PublicCameraCatalog.plan(files: mapped, request: request, deviceID: token,
+                deviceName: selected.name ?? "iPhone")
+            statusMessage = "公开日期检查完成，正在整理城市信息；请保持手机连接并解锁。"
+            let resolutionTask = Task { try await placeResolver.resolve(assets: plan.assets, progress: progress) }
+            context.places = resolutionTask
+            let resolution = try await withTaskCancellationHandler(operation: {
+                try await resolutionTask.value
+            }, onCancel: { resolutionTask.cancel() })
+            context.places = nil
+            try checkGeneration(epoch)
+            try requireOriginalSession()
+            let groups = try DevicePlaceSelection.groups(assets: plan.assets, resolvedPlaceNames: resolution.names)
+            var issues = plan.report.issues
+            let unresolved = plan.assets.filter { $0.coordinate != nil && resolution.names[$0.id] == nil }
             if !unresolved.isEmpty {
                 issues.append(DeviceScanIssue(id: "places:unresolved", name: "城市名称查询",
-                    message: "\(unresolved.count) 项素材有坐标，但未能从手机现成信息或联网查询中确认城市，已放入“位置未知”供手动选择。可联网后重新扫描重试。"))
+                    message: "\(unresolved.count) 项素材有坐标，但未能查询到城市，已放入“位置未知”供手动选择。"))
             }
-            let groups = try DevicePlaceSelection.groups(assets: assets, resolvedPlaceNames: names)
-            let report = DeviceScanReport(request: request, deviceID: response.token,
-                deviceName: response.deviceName, files: items, issues: issues,
-                outsideRangeCount: response.outsideRangeCount, ignoredCount: response.ignoredCount)
-            _ = try DevicePlaceSelection.report(from: report, groups: groups,
-                selectedGroupIDs: [], selectedUnknownAssetIDs: [])
-            try Task.checkCancellation()
-            scannedToken = response.token
-            scannedItems = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            let report = DeviceScanReport(request: request, deviceID: token, deviceName: plan.report.deviceName,
+                files: plan.report.files, issues: issues, outsideRangeCount: plan.report.outsideRangeCount,
+                ignoredCount: plan.report.ignoredCount + allFiles.count - supported.count)
+            _ = try DevicePlaceSelection.report(from: report, groups: groups, selectedGroupIDs: [], selectedUnknownAssetIDs: [])
+            scannedToken = token
+            scannedItems = Dictionary(uniqueKeysWithValues: report.files.map { ($0.id, $0) })
+            fileRecords = records
             locationGroups = groups
             lastPlaceResolution = resolution
-            let placeSummary = resolution.networkRequestCount == 0
-                ? "城市整理无需联网查询。"
-                : "已为缺少可用城市信息的素材联网补查。"
-            statusMessage = "已找到所选日期内“由我拍摄”的 \(assets.count) 项素材。\(placeSummary)请选择城市或地区，再预览归档。"
+            isReady = true
+            if plan.assets.isEmpty {
+                clearPlan()
+                await closeCurrentSession()
+                try checkGeneration(epoch)
+            }
+            statusMessage = "已找到所选日期内 \(plan.assets.count) 项素材；无法自动判断是否本人拍摄，请逐项核对。预览和归档期间请保持手机连接并解锁。"
             return report
         } catch {
-            client.cancel()
-            statusMessage = error is CancellationError ? "扫描已取消，手机读取连接已关闭。" : error.localizedDescription
-            throw error
+            let failure = context.failure ?? error
+            // A stale task must not retire a newer scan started after its
+            // cancellation. External invalidation has already begun closing.
+            if generation == epoch {
+                invalidate(failure is CancellationError ? "扫描已取消，手机读取连接正在关闭。" : failure.localizedDescription, error: failure, notifyRevision: false)
+                await closeCurrentSession()
+            }
+            throw failure
         }
     }
 
     func prepare(report: DeviceScanReport) async throws {
-        guard scannedToken == report.deviceID, report.canArchive,
-              report.files.allSatisfy(matchesScannedItem) else {
+        guard scannedToken == report.deviceID, report.canArchive, report.files.allSatisfy(matchesScannedItem) else {
             throw ArchiveError.invalid("请先选择完整可归档的素材。")
         }
-        let _: USBHelperClient.Empty = try await client.call("prepare", arguments: [
-            "token": report.deviceID, "livePhotoImportMode": report.livePhotoImportMode.rawValue
-        ],
-            lists: ["itemIDs": report.files.map(\.id)], timeout: 90)
+        let checked = try DeviceMediaPlanner.scan(items: report.files, request: report.request,
+            deviceID: report.deviceID, deviceName: report.deviceName, livePhotoImportMode: report.livePhotoImportMode)
+        guard checked.canArchive, Set(checked.files.map(\.id)) == Set(report.files.map(\.id)), checked.files.count == report.files.count else {
+            throw ArchiveError.invalid("归档计划缺少关联组件，请重新选择素材。")
+        }
+        preparedIDs = Set(report.files.map(\.id))
+        preparedCheckIDs = preparedIDs.union(report.files.flatMap(\.companionIDs))
+        try await validate(deviceID: report.deviceID)
     }
 
     func validate(deviceID: String) async throws {
-        guard scannedToken == deviceID else { throw ArchiveError.invalid("扫描结果已经失效，请重新扫描。") }
-        let _: USBHelperClient.Empty = try await client.call("validate", arguments: ["token": deviceID], timeout: 60)
+        try Task.checkCancellation()
+        guard scannedToken == deviceID, !preparedIDs.isEmpty else { throw ArchiveError.invalid("扫描结果已经失效，请重新扫描。") }
+        try requireOriginalSession()
+        guard preparedCheckIDs.allSatisfy({ fileRecords[$0]?.matchesCurrent() == true }) else {
+            invalidate("原件目录已变化，当前归档计划已失效。")
+            throw ArchiveError.invalid("原件目录已变化，请重新扫描。")
+        }
     }
 
     func read(item: DeviceMediaItem, offset: Int64, length: Int, deviceID: String) async throws -> Data {
-        guard scannedToken == deviceID, matchesScannedItem(item),
-              offset >= 0, offset <= item.size, length > 0, length <= 4 * 1_048_576 else {
+        try Task.checkCancellation()
+        guard scannedToken == deviceID, preparedIDs.contains(item.id), matchesScannedItem(item),
+              let record = fileRecords[item.id], record.matchesCurrent(), offset >= 0, offset < item.size,
+              length > 0, length <= 4 * 1_048_576, Int64(length) <= item.size - offset else {
             throw ArchiveError.invalid("素材清单或读取范围已失效，请重新扫描。")
         }
-        let response: ReadResponse = try await client.call("read", arguments: [
-            "token": deviceID, "itemID": item.id
-        ], integers: ["offset": offset, "length": Int64(length)], timeout: 90)
-        guard let data = Data(base64Encoded: response.data), !data.isEmpty,
-              data.count <= length, Int64(data.count) <= item.size - offset else {
-            throw ArchiveError.invalid("手机返回的素材数据不完整，未将此文件计为成功。")
+        try requireOriginalSession()
+        let data: Data = try await request(seconds: 60, timeoutMessage: "原件读取超时，已关闭本次会话；请重新扫描。") { complete in
+            record.file.requestReadData(atOffset: offset, length: Int64(length)) { data, error in
+                DispatchQueue.main.async {
+                    if let error { complete(.failure(Self.frameworkError("无法读取设备原件", error))) }
+                    else if let data { complete(.success(data)) }
+                    else { complete(.failure(ArchiveError.invalid("设备没有返回原件数据。"))) }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        try requireOriginalSession()
+        guard scannedToken == deviceID, record.matchesCurrent(), !data.isEmpty, data.count <= length else {
+            throw ArchiveError.invalid("手机返回的素材数据或目录状态不完整，未将此文件计为成功。")
         }
         return data
+    }
+
+    func finishAccess() async {
+        clearPlan()
+        await closeCurrentSession()
+        if !requiresRestart { statusMessage = "已结束手机读取。下次归档请重新扫描。" }
     }
 
     private func matchesScannedItem(_ item: DeviceMediaItem) -> Bool {
         guard let original = scannedItems[item.id] else { return false }
         return original.name == item.name && original.size == item.size && original.kind == item.kind &&
             original.captureDay == item.captureDay && original.hasDateConflict == item.hasDateConflict &&
-            original.dateBasis == item.dateBasis &&
-            Set(original.companionIDs) == Set(item.companionIDs) &&
+            original.dateBasis == item.dateBasis && Set(original.companionIDs) == Set(item.companionIDs) &&
             original.companionIDs.count == item.companionIDs.count
     }
 
-    func finishAccess() async {
-        guard let token = scannedToken else { client.cancel(); return }
-        do { let _: USBHelperClient.Empty = try await client.call("end", arguments: ["token": token], timeout: 10) }
-        catch { client.cancel() }
+    private func filename(_ file: ICCameraFile) -> String {
+        DeviceMediaFilename.resolve(name: file.name, originalFilename: file.originalFilename)
     }
 
+    private func clearPlan() {
+        scannedToken = nil; scannedItems = [:]; fileRecords = [:]
+        metadataFile = nil
+        preparedIDs = []; preparedCheckIDs = []; locationGroups = []; lastPlaceResolution = nil
+    }
+
+    private func invalidate(_ message: String, error: Error? = nil, notifyRevision: Bool = true) {
+        let failure = error ?? ArchiveError.invalid(message)
+        if scanContext?.failure == nil { scanContext?.failure = failure }
+        scanContext?.places?.cancel()
+        generation += 1
+        catalogFrozen = false
+        clearPlan()
+        isReady = false
+        statusMessage = message
+        pendingFailure?(failure)
+        if notifyRevision { catalogRevision += 1 }
+        beginClose()
+    }
+
+    private func checkGeneration(_ expected: Int) throws {
+        try Task.checkCancellation()
+        guard generation == expected, !requiresRestart else { throw ArchiveError.invalid("手机连接或目录已改变，本次扫描已失效。") }
+    }
+
+    private func supportsOriginalPresentation(_ device: ICCameraDevice) -> Bool {
+        device.capabilities.contains(ICDeviceCapability.cameraDeviceSupportsHEIF.rawValue)
+    }
+
+    private func requireOriginalSession() throws {
+        guard !requiresRestart, !closingSession, catalogFrozen, let camera, camera.hasOpenSession,
+              camera.transportType == ICDeviceTransport.transportTypeUSB.rawValue, camera.usbVendorID == 0x05ac,
+              !camera.isAccessRestrictedAppleDevice, supportsOriginalPresentation(camera),
+              camera.mediaPresentation == .originalAssets,
+              selectedDeviceID.flatMap({ cameras[$0] }) === camera else {
+            throw ArchiveError.invalid("原格式设备会话已失效，请保持手机连接、解锁并重新扫描。")
+        }
+    }
+
+    private func openCatalog(_ device: ICCameraDevice) async throws {
+        catalogFrozen = false; openingSession = true; receivedCompleteCatalog = false
+        statusMessage = "正在打开公开 USB 会话并等待完整目录，请保持手机解锁…"
+        let _: Void = try await request(seconds: 180, timeoutMessage: "等待设备完整目录超时，已取消扫描。请解锁手机后重试。") { complete in
+            self.catalogCompletion = complete
+            device.requestOpenSession()
+        }
+    }
+
+    private func collectFiles(_ device: ICCameraDevice) throws -> [ICCameraFile] {
+        var seen = Set<ObjectIdentifier>()
+        var files: [ICCameraFile] = []
+        var pending = (device.mediaFiles ?? []) + (device.contents ?? [])
+        while let item = pending.popLast() {
+            guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+            guard seen.count <= 100_000 else { throw ArchiveError.invalid("设备目录超过本版支持的完整扫描规模，未使用截断结果。") }
+            if let file = item as? ICCameraFile {
+                files.append(file)
+                pending.append(contentsOf: file.sidecarFiles ?? [])
+            } else if let folder = item as? ICCameraFolder {
+                pending.append(contentsOf: folder.contents ?? [])
+            }
+        }
+        return files.sorted { filename($0) < filename($1) }
+    }
+
+    private func readMetadata(_ file: ICCameraFile) async throws -> [AnyHashable: Any] {
+        let epoch = generation
+        metadataFile = file
+        defer { if generation == epoch, metadataFile === file { metadataFile = nil } }
+        return try await request(seconds: 15, timeoutMessage: "设备元数据读取超时，已取消整个扫描；没有跳过未检查的原件。") { complete in
+            file.requestMetadataDictionary(options: nil) { metadata, error in
+                DispatchQueue.main.async {
+                    if let error { complete(.failure(Self.frameworkError("无法读取公开元数据", error))) }
+                    else { complete(.success(metadata ?? [:])) }
+                }
+            }
+        }
+    }
+
+    /// One outstanding native request, resumed exactly once. Late callbacks
+    /// cannot finish another request or a later scan after cancellation.
+    private func request<T>(seconds: TimeInterval, timeoutMessage: String,
+                            begin: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
+        try Task.checkCancellation()
+        guard pendingID == nil else { throw ArchiveError.invalid("设备已有读取请求，请等待结束后再试。") }
+        let id = UUID()
+        let epoch = generation
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingID = id
+                let complete: (Result<T, Error>) -> Void = { [weak self] result in
+                    guard let self, self.pendingID == id else { return }
+                    self.pendingID = nil; self.pendingFailure = nil
+                    self.requestDeadline?.invalidate(); self.requestDeadline = nil
+                    self.catalogCompletion = nil
+                    continuation.resume(with: result)
+                }
+                pendingFailure = { complete(.failure($0)) }
+                requestDeadline = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.pendingID == id else { return }
+                        self.invalidate(timeoutMessage, notifyRevision: false)
+                    }
+                }
+                if Task.isCancelled { complete(.failure(CancellationError())) }
+                else { begin(complete) }
+            }
+        }, onCancel: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generation == epoch, self.pendingID == id else { return }
+                self.invalidate("设备读取已取消，请重新扫描。", error: CancellationError(), notifyRevision: false)
+            }
+        })
+    }
+
+    private func closeCurrentSession() async {
+        guard camera != nil, !requiresRestart else { return }
+        await withCheckedContinuation { continuation in
+            closeWaiters.append(continuation)
+            beginClose()
+        }
+    }
+
+    private func beginClose() {
+        guard let camera, !closingSession, !requiresRestart else { return }
+        catalogFrozen = false; closingSession = true; isReady = false
+        let requestID = UUID()
+        closeRequestID = requestID
+        closeDeadline = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.closingSession, self.closeRequestID == requestID else { return }
+                self.requiresRestart = true
+                self.statusMessage = "设备未确认关闭读取会话。请退出并重新打开应用，再连接手机。"
+                self.finishClose(acknowledged: false)
+            }
+        }
+        camera.requestCloseSession()
+    }
+
+    private func finishClose(acknowledged: Bool) {
+        closeDeadline?.invalidate(); closeDeadline = nil
+        closeRequestID = nil
+        closingSession = false; openingSession = false
+        if acknowledged { camera?.delegate = nil; camera = nil }
+        isReady = !requiresRestart && selectedDeviceID.flatMap({ cameras[$0] }) != nil
+        let waiters = closeWaiters; closeWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func finishDiscovery() {
+        guard isDiscovering else { return }
+        discoveryDeadline?.invalidate(); discoveryDeadline = nil
+        isDiscovering = false
+        statusMessage = devices.isEmpty
+            ? "未发现 USB 连接的 iPhone。请连接数据线、解锁并信任此 Mac，再查找设备。"
+            : "已找到 USB 设备。请选择 iPhone；扫描和归档期间请保持连接并解锁。"
+    }
+
+    private static func frameworkError(_ prefix: String, _ error: Error) -> Error {
+        ArchiveError.invalid("\(prefix)（系统错误 \((error as NSError).code)），请检查连接、解锁状态后重试。")
+    }
+
+    private func disconnected(_ device: ICDevice) {
+        let id = cameras.first(where: { $0.value === device })?.key
+        let wasActive = camera === device
+        guard id != nil || wasActive else { return }
+        if let id { cameras[id] = nil; devices.removeAll { $0.id == id } }
+        if wasActive {
+            // Removal is definitive retirement of this object. Waiting for an
+            // impossible close ACK must not prevent discovering a new device.
+            camera?.delegate = nil; camera = nil
+            requiresRestart = false
+        }
+        if let id, selectedDeviceID == id { selectedDeviceID = nil }
+        else if wasActive { invalidate("手机已断开连接，请重新连接并扫描。") }
+        if wasActive { finishClose(acknowledged: true) }
+    }
 }
 
-private struct DeviceList: Decodable, Sendable { let devices: [ConnectedPhone] }
-private struct ReadResponse: Decodable, Sendable { let data: String }
-private struct ScanResponse: Decodable, Sendable {
-    let token: String; let deviceID: String; let deviceName: String
-    let items: [ItemResponse]; let assets: [AssetResponse]; let issues: [IssueResponse]
-    let outsideRangeCount: Int; let ignoredCount: Int
+@MainActor
+private final class CameraScanContext {
+    var deadline: Timer?
+    var places: Task<PlaceResolutionResult, Error>?
+    var failure: Error?
 }
-private struct ItemResponse: Decodable, Sendable {
-    let id: String; let name: String; let kind: MediaKind; let size: Int64
-    let captureDay: String; let dateBasis: String; let companionIDs: [String]
-    func item() throws -> DeviceMediaItem {
-        guard let day = CaptureDay(captureDay) else { throw ArchiveError.invalid("手机索引包含无法解析的拍摄日期。") }
-        return DeviceMediaItem(id: id, name: name, kind: kind, size: size, captureDay: day,
-                              dateBasis: dateBasis, companionIDs: companionIDs)
+
+/// Catalog identity is checked before metadata, before/after reads, and before
+/// archive completion. It is session-local and is never used after reconnecting.
+@MainActor
+private struct CameraFileRecord {
+    let file: ICCameraFile
+    private let name: String?
+    private let originalFilename: String?
+    private let size: Int64
+    private let modified: Date?
+    private let created: Date?
+    private let fileModified: Date?
+    private let fileCreated: Date?
+    private let objectHandle: UInt32
+    private let device: ICCameraDevice?
+    private let related: String?
+    private let group: String?
+    init(_ file: ICCameraFile) {
+        self.file = file; name = file.name; originalFilename = file.originalFilename
+        size = file.fileSize; modified = file.modificationDate; created = file.creationDate
+        fileModified = file.fileModificationDate; fileCreated = file.fileCreationDate
+        objectHandle = file.ptpObjectHandle; device = file.device
+        related = file.relatedUUID; group = file.groupUUID
     }
-}
-private struct AssetResponse: Decodable, Sendable {
-    let id: String; let name: String; let kind: MediaKind; let captureDay: String
-    let latitude: Double?; let longitude: Double?; let fileIDs: [String]
-    let localPlaceName: String?
-    func asset() throws -> DeviceTravelAsset {
-        guard let day = CaptureDay(captureDay) else { throw ArchiveError.invalid("手机素材的拍摄日期无法解析。") }
-        let coordinate: GeoCoordinate?
-        if let latitude, let longitude { coordinate = GeoCoordinate(latitude: latitude, longitude: longitude) }
-        else { coordinate = nil }
-        return DeviceTravelAsset(id: id, name: name, kind: kind, captureDay: day, coordinate: coordinate, fileIDs: fileIDs, localPlaceName: localPlaceName)
+    func matchesIdentity(_ candidate: ICCameraFile) -> Bool {
+        file === candidate && name == candidate.name && originalFilename == candidate.originalFilename &&
+            size == candidate.fileSize && modified == candidate.modificationDate &&
+            fileModified == candidate.fileModificationDate && fileCreated == candidate.fileCreationDate &&
+            objectHandle == candidate.ptpObjectHandle && device === candidate.device &&
+            related == candidate.relatedUUID && group == candidate.groupUUID
     }
+    func matchesCurrent() -> Bool { matchesIdentity(file) && created == file.creationDate }
 }
-private struct IssueResponse: Decodable, Sendable {
-    let id: String; let name: String; let message: String; let isBlocking: Bool
-    let assetID: String?
-    func issue() -> DeviceScanIssue {
-        DeviceScanIssue(id: id, name: name, message: message, isBlocking: isBlocking,
-                        scope: assetID.map { .assets([$0]) } ?? .global)
+
+// The SDK specifies main-thread device delegate callbacks. Native completion
+// blocks are separately marshalled to main because their queues are unspecified.
+extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency ICCameraDeviceDelegate {
+    func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
+        guard self.browser === browser, let candidate = device as? ICCameraDevice,
+              candidate.transportType == ICDeviceTransport.transportTypeUSB.rawValue,
+              candidate.usbVendorID == 0x05ac,
+              !cameras.values.contains(where: { $0 === candidate }) else { return }
+        let id = UUID().uuidString
+        cameras[id] = candidate
+        devices.append(ConnectedPhone(id: id, name: candidate.name ?? "iPhone"))
+        if !moreComing { finishDiscovery() }
+    }
+    func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
+        guard self.browser === browser else { return }
+        disconnected(device)
+    }
+    func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
+        guard camera === device else { return }
+        if closingSession || requiresRestart {
+            if error == nil { device.requestCloseSession() }
+            return
+        }
+        if let error {
+            invalidate(Self.frameworkError("无法打开 USB 会话", error).localizedDescription, notifyRevision: false)
+            return
+        }
+        openingSession = false
+        statusMessage = "USB 会话已打开，正在等待完整目录；请保持手机解锁。"
+        if let camera = device as? ICCameraDevice { catalogReady(camera) }
+    }
+    func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
+        guard camera === device else { return }
+        if closingSession || requiresRestart {
+            if error != nil { requiresRestart = true; statusMessage = "设备未能确认关闭会话，请退出并重新打开应用。" }
+            finishClose(acknowledged: error == nil)
+        } else {
+            if error == nil { camera?.delegate = nil; camera = nil }
+            else { requiresRestart = true }
+            invalidate("设备读取会话意外关闭，请重新扫描。")
+            finishClose(acknowledged: error == nil)
+        }
+    }
+    func didRemove(_ device: ICDevice) {
+        disconnected(device)
+    }
+    func device(_ device: ICDevice, didEncounterError error: Error?) {
+        guard camera === device, let error, !closingSession else { return }
+        invalidate(Self.frameworkError("设备读取中断", error).localizedDescription, notifyRevision: scanContext == nil)
+    }
+    func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
+        guard camera === device, !closingSession, !requiresRestart, catalogCompletion != nil else { return }
+        receivedCompleteCatalog = true
+        catalogReady(device)
+    }
+    private func catalogReady(_ device: ICCameraDevice) {
+        guard camera === device, !openingSession, !closingSession, !requiresRestart,
+              receivedCompleteCatalog, device.hasOpenSession, !device.isAccessRestrictedAppleDevice,
+              let complete = catalogCompletion else { return }
+        complete(.success(()))
+    }
+    func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {
+        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录新增了素材，已使当前结果失效，请重新扫描。") }
+    }
+    func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {
+        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录移除了素材，已使当前结果失效，请重新扫描。") }
+    }
+    func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {
+        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录文件名改变，已使当前结果失效，请重新扫描。") }
+    }
+    func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {
+        if self.camera === camera, catalogFrozen,
+           !supportsOriginalPresentation(camera) || camera.mediaPresentation != .originalAssets {
+            invalidate("设备原格式传输能力已变化，请重新扫描。")
+        }
+    }
+    func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {
+        guard camera === device else { return }
+        if catalogFrozen { invalidate("手机访问受限，请解锁后重新扫描。") }
+        else { statusMessage = "手机访问受限，请在 iPhone 上解锁并允许此 Mac 访问。" }
+    }
+    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {
+        if let camera = device as? ICCameraDevice { catalogReady(camera) }
+    }
+    func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?, for item: ICCameraItem, error: Error?) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?, for item: ICCameraItem, error: Error?) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}
+    func cameraDevice(_ camera: ICCameraDevice, shouldGetThumbnailOf item: ICCameraItem) -> Bool { false }
+    func cameraDevice(_ camera: ICCameraDevice, shouldGetMetadataOf item: ICCameraItem) -> Bool {
+        self.camera === camera && !closingSession && metadataFile === item
     }
 }

@@ -1,5 +1,17 @@
 # 维护与发布
 
+## 当前 build 13 发布路径
+
+当前版本为 0.3.2 build 13、最低 macOS 14，iPhone 实现已转向公开 USB 媒体接口。主应用构建不再包含 Python USB helper；下方的旧版依赖打包／附件清单不能直接用于 build 13。商店签名、权限与包验证以 [APP_STORE_BUILD.md](APP_STORE_BUILD.md) 为准，待提交文案见 [APP_STORE_LISTING.md](APP_STORE_LISTING.md)。
+
+发布前运行核心、AppModel、地点解析、公开媒体映射及打包的离线检查，检查公开源码范围，再构建并审计最终签名包。离线测试不能替代沙盒真机验收：至少验证日期边界、GPS／未知位置、逐项选择、原格式文件、完整实况／仅静态、独立视频，以及断连、目录变化与取消。未完成的项目必须明确记录，不能沿用 build 12 真机结论。
+
+当前流程仅在本地准备；真机验收、最终包审核材料核对、上传与重新提交另行执行。应用不附带旧 Python 二进制和整个旧通知树，但保留本项目许可与第三方范围说明；仓库中的历史通知不删除。源码快照只是对应项目源码，不是第三方原生库完备性认证。
+
+## 以下为 build 10–12 历史发布流程
+
+保留用于追溯旧版签名、公证和源码交付。使用对应旧标签和实际依赖清单；其中 Python 固定版本、helper 自检、旧附件数量及示例版本不代表 build 13。当前商店包采用上面的独立流程。
+
 后续开发在独立的公开仓库 [waton1990/travel-media-manager](https://github.com/waton1990/travel-media-manager) 中进行。以下命令从仓库根目录执行；发布时使用干净 checkout，避免沿用旧的应用目录、Python 环境或附件。需要 macOS、包含 Swift Testing 的 Xcode 或 Command Line Tools、uv，以及已获仓库发布权限的 GitHub CLI。
 
 ## 1. 开发、版本与验证

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "TravelMediaManager",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v14)],
     products: [
         .library(name: "TravelArchiveCore", targets: ["TravelArchiveCore"]),
         .executable(name: "TravelMediaManager", targets: ["TravelMediaManager"]),

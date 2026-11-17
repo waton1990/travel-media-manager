@@ -19,21 +19,30 @@ final class IPhoneSource: ObservableObject {
     @Published private(set) var locationGroups: [DevicePlaceGroup] = []
     private(set) var scanCount = 0
     private(set) var finishAccessCount = 0
+    private(set) var cancelPendingReadsCount = 0
     private(set) var preparedFileIDs: [String] = []
     private(set) var preparedLivePhotoImportMode: LivePhotoImportMode?
     var enableSyntheticTransfer = false
+    var finishAccessEmitsRevision = false
+    var combineKnownCity = false
     var releaseFinalValidation = false
     private(set) var isWaitingForFinalValidation = false
     private(set) var validationCount = 0
     func setDiscoveryActive(_ active: Bool) { isDiscovering = active }
+    var startEmitsRevision = false
     func start() {
+        if startEmitsRevision { catalogRevision += 1 }
         devices = [ConnectedPhone(id: "synthetic-phone", name: "合成 iPhone · 无真实连接")]
         selectedDeviceID = devices[0].id
         isReady = true
     }
     func stop() { selectedDeviceID = nil; isReady = false }
-    func cancelPendingReads() {}
-    func finishAccess() async { finishAccessCount += 1 }
+    func cancelPendingReads() { cancelPendingReadsCount += 1; catalogRevision += 1 }
+    func simulateCatalogChange() { catalogRevision += 1 }
+    func finishAccess() async {
+        finishAccessCount += 1
+        if finishAccessEmitsRevision { catalogRevision += 1; await Task.yield() }
+    }
     func prepare(report: DeviceScanReport) async throws {
         preparedFileIDs = report.files.map(\.id)
         preparedLivePhotoImportMode = report.livePhotoImportMode
@@ -71,7 +80,7 @@ final class IPhoneSource: ObservableObject {
             DeviceTravelAsset(id: "unknown", name: "IMG_0003.MOV", kind: .video, captureDay: day, coordinate: nil, fileIDs: ["unknown-video"]),
             DeviceTravelAsset(id: "unavailable", name: "IMG_0004.HEIC", kind: .photo, captureDay: day, coordinate: nil, fileIDs: [])
         ]
-        locationGroups = try DevicePlaceSelection.groups(assets: assets, resolvedPlaceNames: ["beijing": "中国 · 北京市", "tianjin": "中国 · 天津市"])
+        locationGroups = try DevicePlaceSelection.groups(assets: assets, resolvedPlaceNames: ["beijing": "中国 · 北京市", "tianjin": combineKnownCity ? "中国 · 北京市" : "中国 · 天津市"])
         progress(ScanProgress(visitedFiles: 4, currentFile: "合成目录读取完成"))
         return DeviceScanReport(request: request, deviceID: "synthetic-scan-token", deviceName: "合成 iPhone", files: files,
             issues: [DeviceScanIssue(id: "unavailable-original", name: "IMG_0004.HEIC", message: "合成情况：原件不在本机，无法通过数据线读取。", isBlocking: true, scope: .assets(["unavailable"]))],

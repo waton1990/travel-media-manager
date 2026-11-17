@@ -47,7 +47,7 @@ final class PlaceNameResolver {
             }
         }
         progress(ScanProgress(visitedFiles: localCount + cacheCount,
-                              currentFile: "已读取手机现成城市信息（\(localCount)/\(assets.count)）"))
+                              currentFile: "正在整理位置（已解析 \(localCount + cacheCount)/\(assets.count) 项）"))
         let initiallyResolved = localCount + cacheCount
         for (index, asset) in pending.enumerated() {
             try Task.checkCancellation()
@@ -62,7 +62,7 @@ final class PlaceNameResolver {
             if requests > 0 { try await pause() }
             try Task.checkCancellation()
             progress(ScanProgress(visitedFiles: initiallyResolved + index,
-                                  currentFile: "正在联网补查城市（\(index + 1)/\(pending.count)）"))
+                                  currentFile: "正在按坐标查询城市（\(index + 1)/\(pending.count)）"))
             requests += 1
             do {
                 let result = try await lookup(coordinate)
@@ -82,8 +82,8 @@ final class PlaceNameResolver {
         try Task.checkCancellation()
         let unresolved = assets.count - names.count
         let summary = requests == 0
-            ? "地点整理完成：使用手机现成信息 \(localCount) 项，复用查询结果 \(cacheCount) 项，无需联网查询。"
-            : "地点整理完成：使用手机现成信息 \(localCount) 项，联网补查 \(requests) 次。"
+            ? "地点整理完成：已解析 \(names.count) 项，复用缓存 \(cacheCount) 项，无需新增查询。"
+            : "地点整理完成：已解析 \(names.count) 项，按坐标查询 \(requests) 次。"
         progress(ScanProgress(visitedFiles: assets.count, currentFile: summary))
         return PlaceResolutionResult(names: names, localCount: localCount, cacheCount: cacheCount,
                                      networkRequestCount: requests, unresolvedCount: unresolved)

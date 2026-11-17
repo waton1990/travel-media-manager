@@ -34,6 +34,12 @@ struct ModelChecks {
         model.selectLocation(beijing, selected: true)
         try expect(model.canArchive && model.preview?.assetCount == 1 && model.preview?.fileCount == 2, "Live Photo selects one asset and both files")
         try expect(model.preview?.count(.photo) == 1 && model.preview?.count(.video) == 0, "media counts represent assets")
+        model.selectKnownAsset("beijing", in: beijing, selected: false)
+        try expect(model.selectedAssetCount == 0 && model.preview?.fileCount == 0 && !model.hasPlaceSelection,
+                   "individual exclusion removes both Live Photo files and empty city selection")
+        model.selectKnownAsset("beijing", in: beijing, selected: true)
+        try expect(model.preview?.fileCount == 2 && model.canArchive,
+                   "individual known-asset selection restores the whole Live Photo")
         model.selectLocation(tianjin, selected: true)
         try expect(!model.canArchive && model.preview?.issues.contains(where: \.isBlocking) == true, "cross-city duplicate filename blocks import")
         model.selectLocation(tianjin, selected: false)
@@ -86,6 +92,58 @@ struct ModelChecks {
         await Task.yield()
         try expect(model.preview == nil && !model.hasDeviceSelection && model.selectedGroupIDs.isEmpty, "device change invalidates full selection")
 
+        let revisionModel = makeSyntheticModel(destination: destination)
+        await Task.yield()
+        revisionModel.scan()
+        try await finish(revisionModel)
+        revisionModel.selectLocation(beijing, selected: true)
+        revisionModel.phone.simulateCatalogChange()
+        try expect(!revisionModel.canArchive, "catalog revision immediately prevents stale import before observer delivery")
+        await Task.yield()
+        try expect(revisionModel.preview == nil && !revisionModel.hasDeviceSelection && revisionModel.errorMessage?.contains("重新扫描") == true,
+                   "catalog change on the same phone clears selection and asks to rescan")
+        revisionModel.scan()
+        try await finish(revisionModel)
+        revisionModel.cancel()
+        await Task.yield()
+        try expect(revisionModel.phase == .cancelled && !revisionModel.hasDeviceSelection && revisionModel.phone.cancelPendingReadsCount == 2,
+                   "cancelling ready selection closes the session without a revision observer loop")
+
+        let rediscoveryModel = makeSyntheticModel(destination: destination)
+        await Task.yield()
+        rediscoveryModel.scan()
+        try await finish(rediscoveryModel)
+        rediscoveryModel.selectLocation(beijing, selected: true)
+        rediscoveryModel.phone.startEmitsRevision = true
+        let previousCancellations = rediscoveryModel.phone.cancelPendingReadsCount
+        rediscoveryModel.findPhones()
+        try expect(!rediscoveryModel.hasDeviceSelection && rediscoveryModel.preview == nil,
+                   "rediscovery retires the old selection before starting a new device generation")
+        await Task.yield()
+        try expect(rediscoveryModel.phone.cancelPendingReadsCount == previousCancellations + 1,
+                   "delayed catalog events do not cancel newly started discovery")
+
+        let individualModel = makeSyntheticModel(destination: destination)
+        individualModel.phone.combineKnownCity = true
+        await Task.yield()
+        individualModel.scan()
+        try await finish(individualModel)
+        individualModel.selectKnownAsset("beijing", in: beijing, selected: true)
+        try expect(individualModel.selectedAssetCount == 1 && individualModel.excludedKnownAssetIDs == ["tianjin"] && individualModel.canArchive,
+                   "first individual city choice excludes other assets rather than selecting the entire city")
+        individualModel.setLivePhotoImportMode(.stillOnly)
+        try expect(individualModel.preview?.fileCount == 1 && individualModel.excludedKnownAssetIDs == ["tianjin"],
+                   "mode changes retain individual city exclusions")
+        individualModel.selectLocation(beijing, selected: true)
+        try expect(individualModel.selectedAssetCount == 2 && individualModel.excludedKnownAssetIDs.isEmpty && !individualModel.canArchive,
+                   "select all restores excluded assets and recalculates filename collisions")
+        individualModel.selectKnownAsset("tianjin", in: beijing, selected: false)
+        try expect(individualModel.selectedAssetCount == 1 && individualModel.canArchive,
+                   "individual exclusion resolves a collision within the same city")
+        individualModel.selectLocation(beijing, selected: false)
+        try expect(individualModel.selectedAssetCount == 0 && individualModel.excludedKnownAssetIDs.isEmpty,
+                   "clear all clears the city's exclusions and selection")
+
         let stillModel = makeSyntheticModel(destination: destination)
         await Task.yield()
         stillModel.setLivePhotoImportMode(.stillOnly)
@@ -109,6 +167,7 @@ struct ModelChecks {
             let transfer = makeSyntheticModel(destination: destination)
             transfer.travelName = cancelAfterCopy ? "合成取消两阶段" : "合成完成两阶段"
             transfer.phone.enableSyntheticTransfer = true
+            transfer.phone.finishAccessEmitsRevision = true
             await Task.yield()
             transfer.scan()
             try await finish(transfer)
@@ -136,6 +195,9 @@ struct ModelChecks {
             } else {
                 try expect(transfer.phase == .succeeded && transfer.completedFiles == 1 && transfer.result?.fileCount == 1,
                            "completed result appears only after local verification")
+                await Task.yield()
+                try expect(transfer.phase == .succeeded && transfer.result?.fileCount == 1 && transfer.phone.cancelPendingReadsCount == 0,
+                           "session-close catalog notification preserves a verified success result")
                 let bytes = try Data(contentsOf: target.appendingPathComponent("IMG_0003.MOV"))
                 try expect(bytes.count == 4_000_000 && bytes.allSatisfy { $0 == 42 },
                            "successful model import preserves the complete synthetic byte stream")

@@ -99,7 +99,8 @@ public enum DevicePlaceSelection {
         groups: [DevicePlaceGroup],
         selectedGroupIDs: Set<String>,
         selectedUnknownAssetIDs: Set<String>,
-        livePhotoImportMode: LivePhotoImportMode = .complete
+        livePhotoImportMode: LivePhotoImportMode = .complete,
+        excludedKnownAssetIDs: Set<String> = []
     ) throws -> DeviceScanReport {
         try source.request.validateBasics()
         guard source.livePhotoImportMode == .complete else {
@@ -116,6 +117,7 @@ public enum DevicePlaceSelection {
         var knownGroupIDs = Set<String>()
         var assetIDs = Set<String>()
         var unknownAssetIDs = Set<String>()
+        var selectableKnownAssetIDs = Set<String>()
         var selectedAssetIDs = Set<String>()
         var fileOwners: [String: String] = [:]
         var selectedFileIDs = Set<String>()
@@ -136,7 +138,9 @@ public enum DevicePlaceSelection {
                     throw ArchiveError.invalid("地点素材的标识、类型、日期或位置信息不一致，请重新扫描。")
                 }
                 if group.isUnknown { unknownAssetIDs.insert(asset.id) }
-                let selected = group.isUnknown ? selectedUnknownAssetIDs.contains(asset.id) : selectedGroupIDs.contains(group.id)
+                if !group.isUnknown, selectedGroupIDs.contains(group.id) { selectableKnownAssetIDs.insert(asset.id) }
+                let selected = group.isUnknown ? selectedUnknownAssetIDs.contains(asset.id)
+                    : selectedGroupIDs.contains(group.id) && !excludedKnownAssetIDs.contains(asset.id)
                 if selected { selectedAssetIDs.insert(asset.id) }
 
                 if asset.fileIDs.isEmpty {
@@ -181,6 +185,7 @@ public enum DevicePlaceSelection {
 
         guard unknownGroupCount <= 1,
               selectedGroupIDs.isSubset(of: knownGroupIDs), selectedUnknownAssetIDs.isSubset(of: unknownAssetIDs),
+              excludedKnownAssetIDs.isSubset(of: selectableKnownAssetIDs),
               Set(fileOwners.keys) == Set(files.keys) else {
             throw ArchiveError.invalid("地点选择与当前扫描结果不一致，请重新扫描。")
         }

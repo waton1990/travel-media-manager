@@ -73,10 +73,10 @@ struct PlaceResolutionChecks {
                    "all-local names preserve the two synthetic city groups")
         try expect(log.values.last?.visitedFiles == 11 && log.values.allSatisfy { (0...11).contains($0.visitedFiles) },
                    "all-local progress reaches the asset total without a network request")
-        try expect(log.values.first?.currentFile.contains("手机现成") == true &&
-                   log.values.last?.currentFile.contains("无需联网") == true &&
-                   !log.values.contains { $0.currentFile.contains("正在联网") },
-                   "all-local progress reports phone cities and never enters the network stage")
+        try expect(log.values.first?.currentFile.contains("整理位置") == true &&
+                   log.values.last?.currentFile.contains("无需新增查询") == true &&
+                   !log.values.contains { $0.currentFile.contains("正在按坐标查询") },
+                   "known-label progress reports position preparation without new coordinate queries")
     }
 
     @MainActor
@@ -101,11 +101,11 @@ struct PlaceResolutionChecks {
         try expect(log.values.last?.visitedFiles == assets.count,
                    "mixed progress finishes after all local, cached, and unknown assets")
         let progress = log.values
-        try expect(progress.first?.visitedFiles == 2 && progress.first?.currentFile.contains("手机现成") == true &&
-                   progress.filter { $0.currentFile.contains("正在联网补查") }.count == 2 &&
+        try expect(progress.first?.visitedFiles == 2 && progress.first?.currentFile.contains("整理位置") == true &&
+                   progress.filter { $0.currentFile.contains("正在按坐标查询") }.count == 2 &&
                    progress.allSatisfy { (0...assets.count).contains($0.visitedFiles) } &&
                    zip(progress, progress.dropFirst()).allSatisfy { $0.visitedFiles <= $1.visitedFiles },
-                   "mixed progress distinguishes ready phone cities from fallback without overflowing the total")
+                   "mixed progress distinguishes prepared positions from coordinate queries without overflowing the total")
     }
 
     @MainActor

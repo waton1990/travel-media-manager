@@ -127,6 +127,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var locationGroups: [DevicePlaceGroup] = []
     @Published private(set) var selectedGroupIDs = Set<String>()
     @Published private(set) var selectedUnknownAssetIDs = Set<String>()
+    @Published private(set) var excludedKnownAssetIDs = Set<String>()
 
     private var plan: ArchivePlan?
     private var fullDeviceReport: DeviceScanReport?
@@ -135,6 +136,7 @@ final class AppModel: ObservableObject {
     private var destinationValidated = false
     private var interruptedReason: String?
     private var phonePlanDeviceID: String?
+    private var phonePlanCatalogRevision: Int?
     private var observers = Set<AnyCancellable>()
     private var sourceFolderAccess: SelectedFolderAccess?
     private var destinationFolderAccess: SelectedFolderAccess?
@@ -142,6 +144,9 @@ final class AppModel: ObservableObject {
     init() {
         phone.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         phone.$selectedDeviceID.removeDuplicates().dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.phoneCatalogChanged() }
+        }.store(in: &observers)
+        phone.$catalogRevision.removeDuplicates().dropFirst().sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.phoneCatalogChanged() }
         }.store(in: &observers)
     }
@@ -163,21 +168,22 @@ final class AppModel: ObservableObject {
     }
     private var phonePlanIsCurrent: Bool {
         phonePlanDeviceID != nil && phonePlanDeviceID == phone.selectedDeviceID
+            && phonePlanCatalogRevision == phone.catalogRevision
     }
     var hasDeviceSelection: Bool { fullDeviceReport != nil && sourceKind == .iphone }
     var matchedAssetCount: Int { locationGroups.reduce(0) { $0 + $1.assets.count } }
     var selectedAssetCount: Int { selectedAssets.count }
-    var hasPlaceSelection: Bool { !selectedGroupIDs.isEmpty || !selectedUnknownAssetIDs.isEmpty }
+    var hasPlaceSelection: Bool { !selectedAssets.isEmpty }
     private var selectedAssets: [DeviceTravelAsset] {
         locationGroups.flatMap { group in
             group.isUnknown
                 ? group.assets.filter { selectedUnknownAssetIDs.contains($0.id) }
-                : (selectedGroupIDs.contains(group.id) ? group.assets : [])
+                : (selectedGroupIDs.contains(group.id) ? group.assets.filter { !excludedKnownAssetIDs.contains($0.id) } : [])
         }
     }
     var inputHint: String {
         if hasDeviceSelection {
-            return "已读取所选日期内“由我拍摄”的素材。勾选城市或地区后，查看归档预览。"
+            return "已找到所选日期内的素材，可能包含保存或收到的照片和视频。请展开地点核对并选择本次旅行素材。"
         }
         do { _ = try makeRequest(); return "准备好后，扫描所选日期内的素材。" }
         catch { return error.localizedDescription }
@@ -197,7 +203,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func findPhones() { guard !isBusy else { return }; phone.start() }
+    func findPhones() {
+        guard !isBusy else { return }
+        // Retire the old plan before discovery publishes a new generation.
+        // Otherwise its delayed observer would cancel the new discovery.
+        invalidatePreview()
+        phone.start()
+    }
 
     func setLivePhotoImportMode(_ mode: LivePhotoImportMode) {
         guard canChangeLivePhotoImportMode, mode != livePhotoImportMode else { return }
@@ -209,8 +221,37 @@ final class AppModel: ObservableObject {
 
     func selectLocation(_ groupID: String, selected: Bool) {
         guard !isBusy, phase == .ready,
-              locationGroups.contains(where: { $0.id == groupID && !$0.isUnknown }) else { return }
+              let group = locationGroups.first(where: { $0.id == groupID && !$0.isUnknown }) else { return }
+        excludedKnownAssetIDs.subtract(group.assets.map(\.id))
         if selected { selectedGroupIDs.insert(groupID) } else { selectedGroupIDs.remove(groupID) }
+        updateDeviceSelection()
+    }
+
+    func isAssetSelected(_ assetID: String, in group: DevicePlaceGroup) -> Bool {
+        group.isUnknown ? selectedUnknownAssetIDs.contains(assetID)
+            : selectedGroupIDs.contains(group.id) && !excludedKnownAssetIDs.contains(assetID)
+    }
+
+    func selectedCount(in group: DevicePlaceGroup) -> Int {
+        group.assets.filter { isAssetSelected($0.id, in: group) }.count
+    }
+
+    func selectKnownAsset(_ assetID: String, in groupID: String, selected: Bool) {
+        guard !isBusy, phase == .ready,
+              let group = locationGroups.first(where: { $0.id == groupID && !$0.isUnknown }),
+              group.assets.contains(where: { $0.id == assetID }) else { return }
+        if selected {
+            if selectedGroupIDs.insert(groupID).inserted {
+                excludedKnownAssetIDs.formUnion(group.assets.map(\.id))
+            }
+            excludedKnownAssetIDs.remove(assetID)
+        } else if selectedGroupIDs.contains(groupID) {
+            excludedKnownAssetIDs.insert(assetID)
+            if group.assets.allSatisfy({ excludedKnownAssetIDs.contains($0.id) }) {
+                selectedGroupIDs.remove(groupID)
+                excludedKnownAssetIDs.subtract(group.assets.map(\.id))
+            }
+        }
         updateDeviceSelection()
     }
 
@@ -265,6 +306,7 @@ final class AppModel: ObservableObject {
         destinationValidated = false
         if sourceKind == .iphone {
             phonePlanDeviceID = phone.selectedDeviceID
+            phonePlanCatalogRevision = phone.catalogRevision
         }
         phase = .scanning
         let id = UUID()
@@ -323,17 +365,29 @@ final class AppModel: ObservableObject {
                         try await phoneSource.validate(deviceID: report.deviceID)
                     }, progress: progress)
                 }
-                if case .iphone = plan { await phoneSource.finishAccess() }
+                if case .iphone = plan {
+                    await self.retirePhonePlan(id: id)
+                    await phoneSource.finishAccess()
+                }
                 // A returned result means all files were committed and verified.
                 await self.finishArchive(result, id: id)
             } catch {
-                if case .iphone = plan { await phoneSource.finishAccess() }
+                if case .iphone = plan {
+                    await self.retirePhonePlan(id: id)
+                    await phoneSource.finishAccess()
+                }
                 await self.finishFailure(error, cancelled: Task.isCancelled || error is CancellationError, wasScanning: false, id: id)
             }
         }
     }
 
     func cancel() {
+        if phase == .ready, hasDeviceSelection {
+            invalidatePreview()
+            phase = .cancelled
+            errorMessage = "已取消本次选择。设备读取结束后，可重新扫描。"
+            return
+        }
         guard isBusy, !isCancelling else { return }
         isCancelling = true
         task?.cancel()
@@ -384,31 +438,34 @@ final class AppModel: ObservableObject {
 
     private func phoneCatalogChanged() {
         guard sourceKind == .iphone else { return }
-        // Keep the scanned metadata available without a USB session. Only an
-        // explicit device change invalidates this selection; importing performs
-        // fresh connection and file checks before creating a destination.
-        if phonePlanIsCurrent { return }
+        // Both device identity and the catalog generation bind this plan to
+        // the open session. Delayed observer delivery must not retire a newer scan.
+        guard phonePlanDeviceID != nil, !phonePlanIsCurrent else { return }
         if isBusy {
             // Cancelling our own device reads also retires the session and emits
             // a catalog revision. Do not turn a user cancellation into a failure.
             guard !isCancelling else { return }
-            interruptedReason = "所选 iPhone 已改变，本次任务已停止。请重新扫描。"
+            interruptedReason = "iPhone 连接或素材列表已改变，本次任务已停止。请保持解锁连接并重新扫描。"
             cancel()
         } else {
             invalidatePreview()
+            errorMessage = "iPhone 连接或素材列表已改变。请保持解锁连接，查找设备后重新扫描。"
         }
     }
 
     private func invalidatePreview() {
         guard !isBusy else { return }
+        let hadDeviceSession = phonePlanDeviceID != nil && phase == .ready
         operationID = UUID()
         preview = nil
         plan = nil
         clearDeviceSelection()
         phonePlanDeviceID = nil
+        phonePlanCatalogRevision = nil
         destinationValidated = false
         resetOutcome()
         phase = .idle
+        if hadDeviceSession { phone.cancelPendingReads() }
     }
 
     private func clearDeviceSelection() {
@@ -416,6 +473,15 @@ final class AppModel: ObservableObject {
         locationGroups = []
         selectedGroupIDs = []
         selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+    }
+
+    private func retirePhonePlan(id: UUID) {
+        guard operationID == id else { return }
+        // The engine has completed or failed. Session-close notifications must
+        // not cancel a completed operation or erase its verified result.
+        phonePlanDeviceID = nil
+        phonePlanCatalogRevision = nil
     }
 
     private func updateDeviceSelection() {
@@ -428,7 +494,7 @@ final class AppModel: ObservableObject {
             let selectedReport = try DevicePlaceSelection.report(
                 from: fullDeviceReport, groups: locationGroups,
                 selectedGroupIDs: selectedGroupIDs, selectedUnknownAssetIDs: selectedUnknownAssetIDs,
-                livePhotoImportMode: livePhotoImportMode)
+                livePhotoImportMode: livePhotoImportMode, excludedKnownAssetIDs: excludedKnownAssetIDs)
             plan = .iphone(selectedReport)
             preview = ArchivePreview(device: selectedReport, assets: selectedAssets)
             try DeviceArchiveEngine.validateDestination(for: selectedReport.request, requiredBytes: selectedReport.totalBytes)
@@ -455,7 +521,7 @@ final class AppModel: ObservableObject {
     private func finishScan(_ plan: ArchivePlan, destinationError: String?, id: UUID) {
         guard operationID == id else { return }
         if case .iphone = plan, !phonePlanIsCurrent, !isCancelling {
-            interruptedReason = "所选 iPhone 已改变，请重新扫描。"
+            interruptedReason = "iPhone 连接或素材列表已改变，请重新扫描。"
         }
         if interruptedReason != nil || isCancelling {
             finishFailure(CancellationError(), cancelled: true, wasScanning: true, id: id)
@@ -473,6 +539,7 @@ final class AppModel: ObservableObject {
             locationGroups = phone.locationGroups
             selectedGroupIDs = []
             selectedUnknownAssetIDs = []
+            excludedKnownAssetIDs = []
             updateDeviceSelection()
         }
         isCancelling = false

@@ -137,11 +137,11 @@ struct ArchiveView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("扫描只读取照片目录信息，再按日期筛选“由我拍摄”的照片和视频，不逐张读取原片。仅复制手机上可读取的原件，不从 iCloud 下载。")
+            Text("扫描会检查可读取照片和视频的日期信息，再筛选旅行日期；大图库可能需要较长时间。结果可能包含保存或收到的素材，请自行核对选择。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("城市优先使用手机已有信息，缺失或无法确认时才通过 Apple 联网补查；照片和视频仅通过数据线读取。")
+            Text("城市通过照片坐标向 Apple 查询，缺少坐标或无法解析时列为“位置未知”。照片和视频通过数据线复制；应用不主动从 iCloud 下载。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -149,7 +149,7 @@ struct ArchiveView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("扫描完成后可拔线查看和勾选。开始归档前，接回同一部 iPhone 并解锁，保持连接至完成。扫描与归档期间请先退出 iPhone 镜像。")
+            Text("请先退出 iPhone 镜像，从扫描、选择到归档完成始终保持手机解锁并连接。断线或素材列表变化后需要重新扫描；取消任务可结束本次读取。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -170,33 +170,16 @@ struct ArchiveView: View {
                     .monospacedDigit()
             }
             if model.matchedAssetCount == 0 {
-                Text("这个日期范围内没有符合“由我拍摄”的素材。可调整日期后重新扫描。")
+                Text("这个日期范围内没有可匹配的素材。请查看提示，或调整日期后重新扫描。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                Text("按拍摄位置分组。勾选后，只将这些地点的素材放入本次旅行文件夹；默认不选中任何地点。")
+                Text("请核对文件名、日期和类型后选择。结果可能含保存或收到的素材，不会自动判定拍摄者。城市可全选，展开后可逐项取消；默认不选任何素材。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(model.locationGroups.filter { !$0.isUnknown }) { group in
-                    Toggle(isOn: Binding(
-                        get: { model.selectedGroupIDs.contains(group.id) },
-                        set: { model.selectLocation(group.id, selected: $0) }
-                    )) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(group.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Text("\(group.assets.count) 项素材")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                    .padding(11)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    knownLocationGroup(group)
                 }
                 ForEach(model.locationGroups.filter(\.isUnknown)) { group in
                     unknownLocationGroup(group)
@@ -204,6 +187,50 @@ struct ArchiveView: View {
             }
         }
         .disabled(model.phase != .ready)
+    }
+
+    private func knownLocationGroup(_ group: DevicePlaceGroup) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("全选") { model.selectLocation(group.id, selected: true) }
+                    Button("取消全选") { model.selectLocation(group.id, selected: false) }
+                }
+                ForEach(group.assets) { asset in
+                    assetChoice(asset, in: group)
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            HStack(spacing: 12) {
+                Text(group.name).font(.system(size: 13, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Text("已选 \(model.selectedCount(in: group)) / \(group.assets.count) 项")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(11)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func assetChoice(_ asset: DeviceTravelAsset, in group: DevicePlaceGroup) -> some View {
+        Toggle(isOn: Binding(
+            get: { model.isAssetSelected(asset.id, in: group) },
+            set: { selected in
+                if group.isUnknown { model.selectUnknownAsset(asset.id, selected: selected) }
+                else { model.selectKnownAsset(asset.id, in: group.id, selected: selected) }
+            }
+        )) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(asset.name).font(.system(size: 12, weight: .medium)).lineLimit(2)
+                    .textSelection(.enabled)
+                Text("\(asset.captureDay.description) · \(asset.fileIDs.count == 2 ? "实况照片" : asset.kind.label)")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func unknownLocationGroup(_ group: DevicePlaceGroup) -> some View {
@@ -214,22 +241,7 @@ struct ArchiveView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(group.assets) { asset in
-                    Toggle(isOn: Binding(
-                        get: { model.selectedUnknownAssetIDs.contains(asset.id) },
-                        set: { model.selectUnknownAsset(asset.id, selected: $0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(asset.name)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(2)
-                                .textSelection(.enabled)
-                            Text("\(asset.captureDay.description) · \(asset.kind.label)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    assetChoice(asset, in: group)
                 }
             }
             .padding(.top, 10)
@@ -410,8 +422,8 @@ struct ArchiveView: View {
             .accessibilityLabel("实况照片导入方式")
             .disabled(!model.canChangeLivePhotoImportMode)
             Text(model.livePhotoImportMode == .complete
-                 ? "保存原始照片和配套短视频，并核验配对关系。单独拍摄的视频照常导入。"
-                 : "只保存原始 HEIC/JPEG 照片，不做格式转换；单独拍摄的视频照常导入。")
+                 ? "保存照片和配套短视频，并核验配对关系。独立视频照常导入。"
+                 : "只保存提供的 HEIC/JPEG 照片，应用不做格式转换；独立视频照常导入。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -438,16 +450,16 @@ struct ArchiveView: View {
     private var previewNoteText: String {
         guard let preview = model.preview else {
             return model.sourceKind == .iphone
-                ? "扫描后先勾选城市或地区，再查看选中素材的数量与大小。点击“开始归档”才创建旅行文件夹并复制素材。"
+                ? "扫描后展开地点，核对并勾选本次旅行素材，再查看数量与大小。点击“开始归档”才创建旅行文件夹并复制素材。"
                 : "扫描后查看匹配数量与大小。点击“开始归档”后才创建文件夹并复制素材。"
         }
         if model.hasDeviceSelection && model.matchedAssetCount > 0 && !model.hasPlaceSelection {
-            return "请先勾选城市或地区。“位置未知”的素材需展开后逐项选择。"
+            return "请先展开城市或“位置未知”，核对并选择素材。"
         }
         if preview.issues.contains(where: \.isBlocking) { return "存在文件冲突、配套文件或读取问题。请处理下方提示后重新扫描。" }
         if preview.fileCount == 0 { return "当前选择没有可归档的素材，不会创建空文件夹。" }
         let excluded = preview.issues.isEmpty ? "" : "部分文件有提示，详见下方。只归档上方统计的已匹配素材。"
-        let deviceNote = preview.isDevice ? "所选地点和日期的素材放在同一个旅行文件夹。归档前请连接并解锁同一部 iPhone。" : ""
+        let deviceNote = preview.isDevice ? "所选素材放在同一个旅行文件夹。请保持 iPhone 解锁连接；断线后需重新扫描。" : ""
         return "保留原文件名。\(preview.outsideRangeCount > 0 ? "另有 \(preview.outsideRangeCount) 个素材在日期范围外。" : "")\(deviceNote)\(excluded)"
     }
 
@@ -457,11 +469,16 @@ struct ArchiveView: View {
             if model.phase == .scanning {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(model.isCancelling ? "正在停止扫描…" : (model.sourceKind == .iphone ? "正在读取日期和地点…" : "已检查 \(model.scanProgress?.visitedFiles ?? 0) 个文件"))
+                    Text(model.isCancelling ? "正在停止扫描…" : (model.sourceKind == .iphone ? "正在检查素材日期和位置…" : "已检查 \(model.scanProgress?.visitedFiles ?? 0) 个文件"))
                         .font(.system(size: 12))
                 }
                 if let value = model.scanProgress {
                     Text(value.currentFile).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if model.sourceKind == .iphone {
+                    Text("保持 iPhone 解锁连接。扫描会检查图库日期信息，大图库可能需要较长时间。")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 let value = model.archiveProgress
@@ -540,6 +557,9 @@ struct ArchiveView: View {
                 Button(model.isCancelling ? "正在取消…" : "取消任务") { model.cancel() }
                     .disabled(model.isCancelling)
             } else {
+                if model.phase == .ready && model.hasDeviceSelection {
+                    Button("取消选择") { model.cancel() }
+                }
                 if model.resultURL != nil {
                     Button("在 Finder 中打开") { model.openResult() }
                 }

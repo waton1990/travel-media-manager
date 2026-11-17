@@ -1,6 +1,15 @@
 # 依赖、许可与可重建来源
 
-## 依赖范围
+## build 13 当前依赖范围
+
+0.3.2 build 13 的主应用仅使用 Swift 与 Apple 系统框架，iPhone 通道采用公开 ImageCaptureCore。默认应用构建不调用旧 USB helper 构建，不内嵌 Python 或第三方 USB 运行库；Apple 框架由系统提供，不随应用重新分发。最终包须再审计实际内容，不能仅凭此文档判断。
+
+随包保留本项目 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；发布时提供本项目对应源码与构建说明。本项目 GPL-3.0-or-later 许可未改变。仓库中旧依赖材料继续保留，不视为 build 13 运行依赖，也不因迁移而取消旧材料的许可要求。
+
+## build 12 及更早的历史依赖范围
+
+以下说明用于维护和重建含旧 Python USB helper 的历史版本，不适用于 build 13 默认构建。执行历史构建应使用对应源码标签，不能将旧脚本步骤套用到新应用。
+
 
 Swift 应用使用 macOS 系统框架；本仓库没有打包 Apple 系统框架的副本。iPhone 读取组件由项目自己的 Python 代码与锁定依赖构建，打包后用户不需要另装 Python。
 
@@ -43,7 +52,7 @@ python3 scripts/prepare-source-bundle.py --output work/dependency-sources
 4. 核对新 wheel 是否加入其他原生库，保留它们要求的许可证、版权与 NOTICE；不能只依据 Python 包的顶层 SPDX 标签。
 5. 对 GPL/LGPL/MPL 等组件按实际许可证履行源码、修改通知及替换/重建等适用义务。当前归档包含原始固定版本源码，项目没有另行限制用户依许可证复制、修改或再分发这些组件的权利。
 
-## 当前原生运行库
+## 历史原生运行库
 
 本次核对的构建运行库为 CPython 3.12.14，通知按相同版本的 python-build-standalone 20260901 Apple Silicon 发行归档补充。该上游归档已按 GitHub 公布的 SHA-256 核验；记录的是通知来源，不声称本地已重定位／签名的运行库与上游二进制逐字节相同。Python 的 SSL 为 OpenSSL 3.5.8，cryptography wheel 内的 SSL 为 OpenSSL 4.0.3；它们属于不同打包部分，通知分别保留。
 

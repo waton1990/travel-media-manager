@@ -44,7 +44,7 @@
       <rect x="3" y="161" width="160" height="31" rx="7" fill="white"/>
       <text x="83" y="182" text-anchor="middle" class="small">完整实况照片</text>
       <text x="244" y="182" text-anchor="middle" class="small muted">仅静态照片</text>
-      <text y="234" class="small muted">“位置未知”可展开后逐项选择。</text>
+      <text y="234" class="small muted">展开城市与未知位置，逐项核对选择。</text>
     </g>
     <g transform="translate(797,82)">
       <text class="label muted" y="0">03 / 数据线复制归档</text>
@@ -57,6 +57,6 @@
     </g>
   </g>
   <text x="66" y="657" class="body" font-weight="550">USB 直连　 /　 原件不变　 /　 不依赖 iCloud</text>
-  <text x="66" y="687" class="small muted">城市优先使用手机已有信息；缺失时可能通过 Apple 联网查询坐标。</text>
+  <text x="66" y="687" class="small muted">城市按 GPS 坐标通过 Apple 查询；无可用位置时需手动确认。</text>
   <text x="1214" y="674" text-anchor="end" class="small muted">github.com/waton1990/travel-media-manager</text>
 </svg>

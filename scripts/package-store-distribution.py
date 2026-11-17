@@ -103,13 +103,13 @@ def validate_profile(profile, team, fingerprint, now=None):
 
 
 def verify_submission(app, expected, fingerprint, team):
+    main, binaries = LOCAL.validate_payload(app, expected, allow_identity=True)
+    if expected.get("com.apple.developer.team-identifier", team) != team:
+        raise ValueError("Distribution identity entitlements belong to another team")
     requirement = submission_requirement(fingerprint, team)
     LOCAL.codesign("--verify", "--deep", "--strict", "--test-requirement", requirement, app)
-    main = app / "Contents/MacOS/TravelMediaManager"
-    helper = app / "Contents/Helpers/USBHelper.app/Contents/MacOS/iphone-usb-helper"
     if LOCAL.entitlements(app) != expected:
         raise ValueError("Main distribution entitlements do not match")
-    binaries = LOCAL.macho_files(app)
     for path in binaries:
         LOCAL.codesign("--verify", "--strict", "--all-architectures", "--test-requirement", requirement, path)
         # codesign writes display diagnostics to stderr; use a separate bounded capture.
@@ -118,8 +118,7 @@ def verify_submission(app, expected, fingerprint, team):
         flags = re.search(r"\bflags=0x([0-9a-fA-F]+)\b", details)
         if not flags or not int(flags.group(1), 16) & 0x10000 or not re.search(r"^Timestamp=.+$", details, re.M):
             raise ValueError(f"Missing hardened runtime or timestamp: {path.relative_to(app)}")
-        wanted = expected if path == main else LOCAL.HELPER_ENTITLEMENTS if path == helper else {}
-        if LOCAL.entitlements(path) != wanted:
+        if LOCAL.entitlements(path) != expected:
             raise ValueError(f"Unexpected distribution entitlements: {path.relative_to(app)}")
     return len(binaries)
 
@@ -211,17 +210,8 @@ def main():
             shutil.copyfile(args.profile, embedded)
         main_entitlements = copied / "Contents/Resources/StoreBuildEntitlements.plist"
         main_entitlements.write_bytes(plistlib.dumps(expected))
-        helper_bundle = copied / "Contents/Helpers/USBHelper.app"
-        main = copied / "Contents/MacOS/TravelMediaManager"
-        helper = helper_bundle / "Contents/MacOS/iphone-usb-helper"
         signing = ["/usr/bin/codesign", "--force", "--sign", app_sha, "--options", "runtime", "--timestamp"]
-        for path in LOCAL.macho_files(copied):
-            if path not in (main, helper):
-                run(*signing, path)
-        for framework in sorted(copied.rglob("*.framework"), key=lambda p:len(p.parts), reverse=True):
-            if not framework.is_symlink():
-                run(*signing, framework)
-        run(*signing, "--entitlements", ROOT / "packaging/store-helper.entitlements", helper_bundle)
+        LOCAL.validate_payload(copied, expected, allow_identity=True)
         run(*signing, "--entitlements", main_entitlements, copied)
         count = verify_submission(copied, expected, app_sha, args.team_id)
         package = staged / f'TravelMediaManager-{info["CFBundleShortVersionString"]}-build{info["CFBundleVersion"]}-MacAppStore.pkg'

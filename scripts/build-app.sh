@@ -3,7 +3,6 @@ set -euo pipefail
 
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
-bash scripts/build-usb-helper.sh
 swift build --configuration release --product TravelMediaManager
 binary_dir="$(swift build --configuration release --show-bin-path)"
 output_dir="$project_dir/outputs"
@@ -12,9 +11,10 @@ staging_dir="$(mktemp -d "$output_dir/.travel-media-build.XXXXXX")"
 trap 'rm -rf "$staging_dir"' EXIT
 app_dir="$staging_dir/旅行素材管家.app"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources"
-ditto "$project_dir/work/usb-helper/dist/iphone-usb-helper" "$app_dir/Contents/Resources/USBHelper"
 cp "$binary_dir/TravelMediaManager" "$app_dir/Contents/MacOS/TravelMediaManager"
 cp "$project_dir/packaging/Info.plist" "$app_dir/Contents/Info.plist"
+cp "$project_dir/packaging/PrivacyInfo.xcprivacy" "$app_dir/Contents/Resources/PrivacyInfo.xcprivacy"
+cp "$project_dir/packaging/store-app.entitlements" "$app_dir/Contents/Resources/StoreBuildEntitlements.plist"
 if [ -f "$project_dir/packaging/AppIcon.icns" ]; then
   cp "$project_dir/packaging/AppIcon.icns" "$app_dir/Contents/Resources/AppIcon.icns"
 fi
@@ -23,15 +23,16 @@ mkdir -p "$app_dir/Contents/Resources/Licenses"
 for travel_license in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
   cp "$project_dir/$travel_license" "$app_dir/Contents/Resources/Licenses/$travel_license"
 done
-ditto "$project_dir/third-party" "$app_dir/Contents/Resources/Licenses/third-party"
 verification_args=()
 if [[ -n "${TRAVEL_SIGNING_IDENTITY:-}" ]]; then
-  codesign --force --sign "$TRAVEL_SIGNING_IDENTITY" --options runtime --timestamp "$app_dir"
+  codesign --force --sign "$TRAVEL_SIGNING_IDENTITY" --options runtime --timestamp \
+    --entitlements "$project_dir/packaging/store-app.entitlements" "$app_dir"
   verification_args=(--developer-id)
 else
-  codesign --force --sign - "$app_dir"
+  codesign --force --sign - --options runtime \
+    --entitlements "$project_dir/packaging/store-app.entitlements" "$app_dir"
 fi
-python3 "$project_dir/scripts/verify-app-signature.py" "$app_dir" \
+python3 "$project_dir/scripts/verify-app-signature.py" "$app_dir" --native-store-payload \
   ${verification_args[@]+"${verification_args[@]}"}
 
 # Keep the previous application until its replacement has passed verification.
