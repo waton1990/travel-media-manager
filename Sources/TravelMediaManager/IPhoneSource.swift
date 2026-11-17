@@ -167,12 +167,20 @@ final class IPhoneSource: NSObject, ObservableObject {
             let supported = allFiles.filter { PublicCameraCatalog.kind(filename: filename($0)) != nil }
             var mapped: [PublicCameraFile] = []
             var records: [String: CameraFileRecord] = [:]
+            var lastMetadataProgress: ContinuousClock.Instant?
             for (index, file) in supported.enumerated() {
                 try checkGeneration(epoch)
                 try requireOriginalSession()
                 guard file.device === selected else { throw ArchiveError.invalid("目录文件不属于当前设备会话，请重新扫描。") }
-                statusMessage = "正在检查全部原件的公开日期和位置元数据：\(index + 1) / \(supported.count)。可随时取消。"
-                progress(ScanProgress(visitedFiles: index + 1, currentFile: filename(file)))
+                // Keep every read and validation, but avoid rebuilding SwiftUI
+                // for every cached metadata result in a large device catalog.
+                let now = ContinuousClock.now
+                if lastMetadataProgress.map({ $0.duration(to: now) >= .milliseconds(250) }) ?? true
+                    || index == supported.count - 1 {
+                    lastMetadataProgress = now
+                    statusMessage = "正在检查全部原件的公开日期和位置元数据：\(index + 1) / \(supported.count)。可随时取消。"
+                    progress(ScanProgress(visitedFiles: index + 1, currentFile: filename(file)))
+                }
                 let before = CameraFileRecord(file)
                 let metadata = try await readMetadata(file)
                 try checkGeneration(epoch)

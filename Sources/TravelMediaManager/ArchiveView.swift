@@ -127,8 +127,8 @@ struct ArchiveView: View {
             VStack(alignment: .leading, spacing: 8) {
                 fieldLabel("旅行拍摄时区")
                 Picker("旅行拍摄时区", selection: $model.timeZoneIdentifier) {
-                    ForEach(Self.timeZoneChoices, id: \.self) { identifier in
-                        Text(Self.timeZoneLabel(identifier)).tag(identifier)
+                    ForEach(Self.timeZoneChoices, id: \.identifier) { choice in
+                        Text(choice.label).tag(choice.identifier)
                     }
                 }
                 .labelsHidden()
@@ -258,13 +258,20 @@ struct ArchiveView: View {
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private static let timeZoneChoices = Array(Set(TimeZone.knownTimeZoneIdentifiers + [TimeZone.current.identifier])).sorted()
-
-    private static func timeZoneLabel(_ identifier: String) -> String {
-        guard let zone = TimeZone(identifier: identifier),
-              let name = zone.localizedName(for: .generic, locale: Locale(identifier: "zh_CN")) else { return identifier }
-        return "\(name) · \(identifier)"
+    private struct TimeZoneChoice {
+        let identifier: String
+        let label: String
     }
+
+    // These labels are stable for the app's fixed Chinese locale. Cache them
+    // once so scan progress cannot recreate ICU formatters for every menu item.
+    private static let timeZoneChoices: [TimeZoneChoice] = {
+        let locale = Locale(identifier: "zh_CN")
+        return Array(Set(TimeZone.knownTimeZoneIdentifiers + [TimeZone.current.identifier])).sorted().map { identifier in
+            let name = TimeZone(identifier: identifier)?.localizedName(for: .generic, locale: locale)
+            return TimeZoneChoice(identifier: identifier, label: name.map { "\($0) · \(identifier)" } ?? identifier)
+        }
+    }()
 
     private func fieldLabel(_ title: String) -> some View {
         Text(title).font(.system(size: 13, weight: .medium))
