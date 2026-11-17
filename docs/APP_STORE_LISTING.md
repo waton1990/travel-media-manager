@@ -10,11 +10,11 @@
 | build 13 迁移 | 移除旧 USB socket／内部照片数据库通道，改用 ImageCaptureCore 公开接口；最低 macOS 14。最终签名包仍需审计，不能沿用 build 12 包结论。 |
 | 产品边界 | 不再自动判断拍摄者。日期匹配结果可能包含保存或收到的素材；用户在城市及未知位置中按项确认。GPS 通过 Apple 服务解析，缺失或失败为未知。 |
 | 连接流程 | 从扫描到选择和归档保持同一公开会话；断连或目录变化要求重新扫描，取消可结束读取。 |
-| 真机验收 | build 13 原格式内容、日期／GPS、完整实况／仅静态及普通视频验收未完成。旧版真机记录不证明新通道已通过。 |
+| 真机验收 | 已在一套设备上完成日期筛选、“位置未知”逐项选择及完整实况 3 文件／仅静态 2 文件的小样本导出。新文件与既有本地基线逐字节一致，完整实况通过 Apple API 加载；真实 GPS 城市解析、日期极端边界和断连等仍未覆盖。 |
 | 已有后台资料 | build 12 时已保存“未收集数据”、4+、内容版权 No 和两张文件夹来源截图；build 13 需按最终行为复核，未声称已更新后台。 |
 | 许可与打包 | 新主应用仅使用 Apple 系统框架，不分发旧 Python USB 运行库；保留本项目 GPL 许可与通知。最终包仍须核对无旧运行库及第三方二进制残留。 |
 
-旧截图位于工作区的 `outputs/app-store-screenshots/0.3.2/`（`01-folder-preview.jpg`、`02-archive-complete.jpg`）。它们不是新 iPhone 选择界面截图；保留或更换前须核对当前真实界面。构建和验收记录见 [APP_STORE_BUILD.md](APP_STORE_BUILD.md)。
+现有两张商店截图来自文件夹来源流程，不是新 iPhone 选择界面截图；保留或更换前须核对当前真实界面。构建和验收记录见 [APP_STORE_BUILD.md](APP_STORE_BUILD.md)。
 
 ## 产品页面
 
@@ -31,7 +31,7 @@
 - 首发定价：免费，已由用户确认。
 - 首发地区：排除欧盟 27 国，保留 148 个国家或地区，新增地区不自动加入；此前已由用户确认，实际可用性以当地要求和审核结果为准。
 
-待真机验收后用于商店的描述草稿：
+待最终包审计与后台核对后使用的商店描述草稿：
 
 把一次旅行的照片、视频和音频，整理到一个新的旅行文件夹。
 
@@ -49,7 +49,7 @@
 
 ## 审核说明草稿
 
-以下仅为准备发送的英文 Review Notes。**真机验收和最终包审计尚未完成，不应直接当作已验证的测试报告。** 完成后补充实际设备、iOS/macOS 版本、测试日期与结果，再用于重新提交。
+以下仅为准备发送的英文 Review Notes，记录已完成的小样本验收及其边界。**最终商店提交包仍待审计，尚未上传或重新提交；本地文档尚未更新到后台。**
 
 Travel Media Manager is a macOS utility that copies user-selected travel media into a new user-selected folder. It does not modify or delete source media. There is no app account or login. This version requires macOS 14 or later.
 
@@ -65,10 +65,14 @@ Live Photos are selected as whole assets. Complete mode retains the still and co
 
 The app runs in App Sandbox, uses public USB media access, and writes results only in the folder selected by the user. It does not install a privileged service. GPS coordinates, when available, are passed to Apple's CLGeocoder to obtain city names; media content is not sent for geocoding. Missing coordinates or failed lookups remain under Unknown Location. There are no developer-operated media servers, analytics, advertising or tracking SDKs.
 
+Real-device checks on November 17, 2026 used a local sandboxed build on macOS 27.2.1 with an iPhone 18 Pro Max running iOS 27.0.1. Date filtering and individual selection under Unknown Location completed with a responsive UI. A selected Live Photo and a standalone video produced three files in complete mode, and two files in still-only mode. Both outputs matched the corresponding historical local original-format baseline by direct byte comparison and SHA-256. Apple's PHLivePhoto API loaded the new pair as a complete, non-degraded Live Photo, and AVFoundation reported the videos playable. The still-only output contained the still and standalone video, without a Live Photo companion video.
+
+This is a small sample on one device setup, not a claim of compatibility with every resource or system. Byte identity is relative to the existing local baseline; no internal iPhone database was read for this verification. Video playability checks were not full-frame decoding or complete human playback. Scan cancellation and bounded catalog timeouts were observed during this migration's device checks and have offline coverage; physical disconnection, catalog changes during use, interrupted copying, actual GPS-to-city results and extreme date boundaries remain unverified on-device. The final store-distribution package still requires its own audit before upload.
+
 ## 重新提交前待完成
 
 - 审计最终 build 13 签名包的权限、最低系统、应用版本及资源，确认临时 SBPL 例外和旧 USB／Python 运行库已移除。
-- 使用最终沙盒候选包完成真实 iPhone 日期边界、GPS／未知位置、逐项选择、原格式照片和普通视频、完整实况／仅静态、断连／目录变化／取消验收。记录明确通过与未验证范围。
+- 保留已完成的小样本结果，补测日期极端边界、真实 GPS 城市解析、断连、目录变化和复制中断等未覆盖场景；不把扫描取消或目录超时观察扩大为所有失败恢复均已验证。
 - 更新真实截图和当前产品文案，确认隐私政策公开页面与候选行为一致；现有“未收集数据”标签需复核 Apple 的定义，不能把无开发者服务器理解为无任何网络请求。
 - 审核联系人继续使用账号持有人已授权的资料，不写入公开仓库。首发范围不变；若增加欧盟地区，再确认 DSA 身份与公开联系资料。
 - 保留本项目许可证、对应源码和历史第三方许可材料；以实际分发二进制确定适用依赖范围。移除旧依赖不构成对项目全部许可问题的法律认证。

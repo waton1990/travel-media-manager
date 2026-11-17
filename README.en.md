@@ -6,7 +6,7 @@ Copy the media from one trip into one folder, using trip dates and user-confirme
 
 ## Current development status
 
-**0.3.2 build 13 is a Mac App Store candidate requiring macOS 14 or later.** The iPhone path is being migrated to Apple's public USB media APIs. Real-device validation of original-format files and Live Photo pairs is pending; this build has not been resubmitted or approved.
+**0.3.2 build 13 is a Mac App Store candidate requiring macOS 14 or later.** The iPhone path now uses Apple's public USB media APIs. Small-sample complete Live Photo and still-only imports have passed on one device setup. The final store-distribution package remains pending audit; build 13 has not been uploaded, resubmitted or approved.
 
 Build 12 was submitted on October 28, 2026 and rejected on November 16 because its temporary USB sandbox exception was not granted. Build 13 removes that path. Earlier device tests do not validate the replacement implementation.
 
@@ -20,7 +20,7 @@ The existing 0.3.1 build 10 Apple Silicon community preview uses the previous US
 - Results may include saved or received media. The app does not infer who captured them. Expand place groups, review filenames, dates and types, and choose items individually or select a whole city. Nothing is selected by default. The list has no thumbnails; check uncertain items on the phone before choosing them.
 - GPS coordinates are resolved through Apple's geocoding service. Missing coordinates or failed lookups remain under “Unknown location”. Media content is not sent for geocoding.
 - Live Photos are selected as whole assets. Complete mode saves the still and companion video; still-only mode omits the companion. Independent videos remain eligible. Unsupported or incomplete associations are reported.
-- The app does not transcode exported files. Retaining a format is not evidence that exported bytes match the phone's internal original byte for byte; build 13 device validation is still pending.
+- The app does not transcode exported files. The sampled exports matched an existing local original-format baseline byte for byte, and Apple Photos APIs loaded the complete Live Photo. This does not establish equivalence for every internal resource or device.
 - Folder import supports photos, videos and audio with usable capture dates. The app creates a new `start-date_trip-name` folder, preserves filenames and does not overwrite, rename, move or delete source files.
 - No automatic iCloud download, resume, append, deduplication or reconstruction of albums/edit history is provided. Availability depends on what the system exposes.
 
@@ -35,7 +35,9 @@ bash scripts/test-app-model.sh
 bash scripts/test-place-resolution.sh
 ```
 
-The application is produced at `outputs/旅行素材管家.app`, ad-hoc signed by default. The current app uses Apple system frameworks and no embedded Python USB runtime. Legacy Python sources, tests and license notices remain for historical maintenance; see [dependencies](docs/DEPENDENCIES.md). Offline tests do not replace sandboxed real-device acceptance testing.
+The application is produced at `outputs/旅行素材管家.app`, ad-hoc signed by default. The current app uses Apple system frameworks and no embedded Python USB runtime. Legacy Python sources, tests and license notices remain for historical maintenance; see [dependencies](docs/DEPENDENCIES.md). Offline tests do not replace untested real-device scenarios.
+
+On November 17, 2026, a small sample passed on macOS 27.2.1 and iOS 27.0.1: date filtering, individual selection under Unknown Location, one Live Photo and one standalone video. Complete mode produced three files; still-only mode produced two. Both outputs matched the existing local baseline by direct byte comparison and SHA-256. Apple `PHLivePhoto` fully loaded the pair, and AVFoundation reported the videos playable. This was not a full-frame decode or complete human playback test. Real GPS-to-city results, extreme date boundaries, disconnection, catalog changes and interrupted copying remain outside this sample. See the [build and acceptance notes](docs/APP_STORE_BUILD.md).
 
 See the [App Store build notes](docs/APP_STORE_BUILD.md), [installation guide](docs/INSTALL.md), and [release procedure](docs/RELEASING.md). No App Store, Windows or iOS release is currently available.
 
