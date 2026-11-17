@@ -1,7 +1,7 @@
 /// Coordinates public ImageCaptureCore callbacks while a single catalog request
 /// remains bounded by its caller's original deadline. It never manages a clock.
 public struct CameraCatalogOpenState: Sendable {
-    public enum Action: Equatable, Sendable { case none, requestOpen, ready }
+    public enum Action: String, Equatable, Sendable { case none, requestOpen, ready }
     public enum Acknowledgement: Equatable, Sendable { case opened, passcodeLocked }
 
     public private(set) var isActive = false
@@ -12,6 +12,24 @@ public struct CameraCatalogOpenState: Sendable {
     private var completeCatalogReceived = false
     private var waitingForAccess = false
     private var accessRemovalReceived = false
+
+    public struct DiagnosticState: Sendable {
+        public let active: Bool
+        public let pending: Bool
+        public let acknowledged: Bool
+        public let failedLocked: Bool
+        public let complete: Bool
+        public let waiting: Bool
+        public let removed: Bool
+        public let retried: Bool
+    }
+
+    /// Only state flags; no device, media, identifier, or timing information.
+    public var diagnosticState: DiagnosticState {
+        DiagnosticState(active: isActive, pending: isOpenPending, acknowledged: openAcknowledged,
+            failedLocked: openFailedPasscodeLocked, complete: completeCatalogReceived,
+            waiting: waitingForAccess, removed: accessRemovalReceived, retried: hasRetried)
+    }
 
     public init() {}
 
@@ -74,7 +92,12 @@ public struct CameraCatalogOpenState: Sendable {
     }
 
     private mutating func advance(hasOpenSession: Bool, accessRestricted: Bool) -> Action {
-        if openAcknowledged && completeCatalogReceived && hasOpenSession && !accessRestricted && !waitingForAccess {
+        // ImageCaptureCore can acknowledge open with passcodeLocked while
+        // retaining an open session, then remove the restriction and deliver
+        // this phase's complete catalog without a second success ACK.
+        let recoveredOpen = openFailedPasscodeLocked && !isOpenPending && accessRemovalReceived
+        if completeCatalogReceived && hasOpenSession && !accessRestricted &&
+            ((openAcknowledged && !waitingForAccess) || recoveredOpen) {
             retire()
             return .ready
         }

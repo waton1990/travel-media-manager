@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import OSLog
 @preconcurrency import ImageCaptureCore
 import TravelArchiveCore
 
@@ -38,6 +39,8 @@ final class IPhoneSource: NSObject, ObservableObject {
     private var generation = 0
     private var catalogFrozen = false
     private var catalogOpenState = CameraCatalogOpenState()
+    private var catalogPhase = 0
+    private static let stateLogger = Logger(subsystem: "io.github.waton1990.travel-media-manager", category: "PublicUSBState")
     private var closingSession = false
     private var requiresRestart = false
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -85,6 +88,7 @@ final class IPhoneSource: NSObject, ObservableObject {
                 }
             }
             next.start()
+            trace(.browserStarted)
         }
     }
 
@@ -99,6 +103,7 @@ final class IPhoneSource: NSObject, ObservableObject {
     }
 
     func cancelPendingReads() {
+        trace(.cancelRequested, device: camera)
         invalidate("已停止手机读取。请重新扫描后再归档。", error: CancellationError())
         if camera == nil { isReady = !requiresRestart && selectedDeviceID.flatMap({ cameras[$0] }) != nil }
     }
@@ -156,6 +161,7 @@ final class IPhoneSource: NSObject, ObservableObject {
             try checkGeneration(epoch)
             catalogFrozen = true
             try requireOriginalSession()
+            trace(.catalogFrozen, device: selected)
             let allFiles = try collectFiles(selected)
             let catalogIDs = Dictionary(uniqueKeysWithValues: allFiles.map { (ObjectIdentifier($0), UUID().uuidString) })
             let supported = allFiles.filter { PublicCameraCatalog.kind(filename: filename($0)) != nil }
@@ -312,6 +318,7 @@ final class IPhoneSource: NSObject, ObservableObject {
 
     private func invalidate(_ message: String, error: Error? = nil, notifyRevision: Bool = true) {
         catalogOpenState.retire()
+        trace(.retired, device: camera, error: error)
         let failure = error ?? ArchiveError.invalid(message)
         if scanContext?.failure == nil { scanContext?.failure = failure }
         scanContext?.places?.cancel()
@@ -346,10 +353,13 @@ final class IPhoneSource: NSObject, ObservableObject {
 
     private func openCatalog(_ device: ICCameraDevice) async throws {
         catalogFrozen = false
+        catalogPhase += 1
         statusMessage = "正在打开公开 USB 会话并等待完整目录，请保持手机解锁…"
         let _: Void = try await request(seconds: 180, timeoutMessage: "等待设备完整目录超时，已取消扫描。请解锁手机后重试。") { complete in
             self.catalogCompletion = complete
-            self.performCatalogAction(self.catalogOpenState.begin(), device: device)
+            let action = self.catalogOpenState.begin()
+            self.trace(.catalogPhaseBegan, device: device, action: action)
+            self.performCatalogAction(action, device: device)
         }
     }
 
@@ -413,6 +423,7 @@ final class IPhoneSource: NSObject, ObservableObject {
                 requestDeadline = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, self.pendingID == id else { return }
+                        self.trace(.requestTimedOut, device: self.camera)
                         self.invalidate(timeoutMessage, notifyRevision: false)
                     }
                 }
@@ -439,6 +450,7 @@ final class IPhoneSource: NSObject, ObservableObject {
         guard let camera, !closingSession, !requiresRestart else { return }
         catalogOpenState.retire()
         catalogFrozen = false; closingSession = true; isReady = false
+        trace(.closeRequested, device: camera)
         let requestID = UUID()
         closeRequestID = requestID
         closeDeadline = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
@@ -476,7 +488,38 @@ final class IPhoneSource: NSObject, ObservableObject {
         ArchiveError.invalid("\(prefix)（系统错误 \((error as NSError).code)），请检查连接、解锁状态后重试。")
     }
 
+    private enum StateEvent: String {
+        case browserStarted, deviceDiscovered, deviceRemoved, catalogPhaseBegan
+        case openAcknowledgement, encounteredError, restrictionEnabled, restrictionRemoved
+        case completeCatalogCallback, catalogDecision, catalogFrozen
+        case closeRequested, closeAcknowledgement, cancelRequested, requestTimedOut, retired
+    }
+
+    /// Fixed labels and scalar state only. Never log names, UUIDs, file objects,
+    /// error descriptions/userInfo, metadata, coordinates, or device contents.
+    private func trace(_ event: StateEvent, device: ICCameraDevice? = nil, error: Error? = nil,
+                       action: CameraCatalogOpenState.Action = .none) {
+        let state = catalogOpenState.diagnosticState
+        let native = error.map { $0 as NSError }
+        let domain: String
+        switch native?.domain {
+        case nil: domain = "none"
+        case ICErrorDomain: domain = "ICErrorDomain"
+        case NSCocoaErrorDomain: domain = "NSCocoaErrorDomain"
+        default: domain = "other"
+        }
+        let code = native?.code ?? 0
+        let hasSession = device?.hasOpenSession ?? false
+        let restricted = device?.isAccessRestrictedAppleDevice ?? false
+        let percent = min(device?.contentCatalogPercentCompleted ?? 0, 100)
+        let heif = device.map(supportsOriginalPresentation) ?? false
+        let presentation = heif ? device!.mediaPresentation.rawValue : 0
+        let current = device != nil && camera === device
+        Self.stateLogger.notice("event=\(event.rawValue, privacy: .public) phase=\(self.catalogPhase, privacy: .public) action=\(action.rawValue, privacy: .public) domain=\(domain, privacy: .public) code=\(code, privacy: .public) current=\(current, privacy: .public) session=\(hasSession, privacy: .public) restricted=\(restricted, privacy: .public) percent=\(percent, privacy: .public) heif=\(heif, privacy: .public) presentation=\(presentation, privacy: .public) active=\(state.active, privacy: .public) pending=\(state.pending, privacy: .public) acknowledged=\(state.acknowledged, privacy: .public) failedLocked=\(state.failedLocked, privacy: .public) complete=\(state.complete, privacy: .public) waiting=\(state.waiting, privacy: .public) removed=\(state.removed, privacy: .public) retried=\(state.retried, privacy: .public) frozen=\(self.catalogFrozen, privacy: .public) closing=\(self.closingSession, privacy: .public)")
+    }
+
     private func disconnected(_ device: ICDevice) {
+        trace(.deviceRemoved, device: device as? ICCameraDevice)
         let id = cameras.first(where: { $0.value === device })?.key
         let wasActive = camera === device
         guard id != nil || wasActive else { return }
@@ -547,6 +590,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         let id = UUID().uuidString
         cameras[id] = candidate
         devices.append(ConnectedPhone(id: id, name: candidate.name ?? "iPhone"))
+        trace(.deviceDiscovered, device: candidate)
         if !moreComing { finishDiscovery() }
     }
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
@@ -554,6 +598,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         disconnected(device)
     }
     func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
+        trace(.openAcknowledgement, device: device as? ICCameraDevice, error: error)
         guard camera === device, let camera = device as? ICCameraDevice else { return }
         if closingSession || requiresRestart {
             if error == nil { device.requestCloseSession() }
@@ -574,6 +619,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
             hasOpenSession: camera.hasOpenSession, accessRestricted: camera.isAccessRestrictedAppleDevice), device: camera)
     }
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
+        trace(.closeAcknowledgement, device: device as? ICCameraDevice, error: error)
         guard camera === device else { return }
         if closingSession || requiresRestart {
             if error != nil { requiresRestart = true; statusMessage = "设备未能确认关闭会话，请退出并重新打开应用。" }
@@ -589,6 +635,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         disconnected(device)
     }
     func device(_ device: ICDevice, didEncounterError error: Error?) {
+        trace(.encounteredError, device: device as? ICCameraDevice, error: error)
         guard camera === device, let error, !closingSession else { return }
         if canWaitForCatalogAccess, Self.isPasscodeLocked(error) {
             catalogOpenState.receivedPasscodeLocked()
@@ -598,6 +645,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         invalidate(Self.frameworkError("设备读取中断", error).localizedDescription, notifyRevision: scanContext == nil)
     }
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
+        trace(.completeCatalogCallback, device: device)
         guard camera === device, !closingSession, !requiresRestart, catalogCompletion != nil else { return }
         performCatalogAction(catalogOpenState.receivedCompleteCatalog(hasOpenSession: device.hasOpenSession,
             accessRestricted: device.isAccessRestrictedAppleDevice), device: device)
@@ -613,6 +661,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         return native.domain == ICErrorDomain && native.code == ICReturn.Code.deviceIsPasscodeLocked.rawValue
     }
     private func performCatalogAction(_ action: CameraCatalogOpenState.Action, device: ICCameraDevice) {
+        trace(.catalogDecision, device: device, action: action)
         guard camera === device, !closingSession, !requiresRestart, let complete = catalogCompletion else { return }
         switch action {
         case .none: break
@@ -636,6 +685,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         }
     }
     func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {
+        trace(.restrictionEnabled, device: device as? ICCameraDevice)
         guard camera === device else { return }
         if catalogFrozen { invalidate("手机访问受限，请解锁后重新扫描。") }
         else if canWaitForCatalogAccess {
@@ -644,6 +694,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         }
     }
     func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {
+        trace(.restrictionRemoved, device: device as? ICCameraDevice)
         guard canWaitForCatalogAccess, let camera = device as? ICCameraDevice, self.camera === camera else { return }
         statusMessage = "手机媒体访问限制已解除，正在等待完整目录；请保持连接并解锁。"
         performCatalogAction(catalogOpenState.receivedAccessRemoval(hasOpenSession: camera.hasOpenSession,

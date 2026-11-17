@@ -144,4 +144,84 @@ struct CameraCatalogOpenStateTests {
         #expect(state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: false, accessRestricted: false) == .none)
         #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
     }
+
+    @Test func actualOriginalModeSequenceRecoversAnOpenLockedSessionWithoutAnotherSuccessAck() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.opened, hasOpenSession: true, accessRestricted: false)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .ready)
+        state.retire() // Original presentation close is acknowledged before phase 2.
+        #expect(state.begin() == .requestOpen)
+        #expect(state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true) == .none)
+        #expect(state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) == .none)
+        #expect(!state.hasRetried && !state.isOpenPending)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .ready)
+        #expect(!state.isActive && !state.hasRetried)
+        #expect(state.diagnosticState.failedLocked && !state.diagnosticState.acknowledged)
+    }
+
+    @Test func lockedRecoveryRequiresTheOpenAcknowledgementNotJustAnErrorNotification() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        state.receivedPasscodeLocked()
+        #expect(state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) == .none)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
+        #expect(state.isOpenPending && state.isActive)
+    }
+
+    @Test func lockedRecoveryRequiresAnExplicitAccessRemoval() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
+        #expect(state.isActive)
+    }
+
+    @Test func lockedRecoveryRequiresFreshCompleteCatalogForThisPhase() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.opened, hasOpenSession: true, accessRestricted: false)
+        _ = state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false)
+        state.retire()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true)
+        for _ in 0..<4 { #expect(state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) == .none) }
+        #expect(state.isActive && !state.diagnosticState.complete)
+    }
+
+    @Test func lockedRecoveryCannotReadyWhileSessionIsAbsentOrRestricted() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true)
+        _ = state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: true) == .none)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: false, accessRestricted: true) == .none)
+        // An absent session may use the existing single retry, but never ready.
+        #expect(state.receivedCompleteCatalog(hasOpenSession: false, accessRestricted: false) == .requestOpen)
+        #expect(state.isOpenPending && !state.diagnosticState.complete)
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
+    }
+
+    @Test func renewedRestrictionRevokesPreviousRecoveryEvidence() {
+        var state = CameraCatalogOpenState()
+        _ = state.begin()
+        _ = state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true)
+        _ = state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false)
+        state.receivedAccessRestriction()
+        #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
+        #expect(state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) == .ready)
+    }
+
+    @Test func closeCancelOrTimeoutCannotRestoreAnAlreadyRetiredLockedPhase() {
+        for retireBeforeRemoval in [true, false] {
+            var state = CameraCatalogOpenState()
+            _ = state.begin()
+            _ = state.receivedOpenAcknowledgement(.passcodeLocked, hasOpenSession: true, accessRestricted: true)
+            if !retireBeforeRemoval { _ = state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) }
+            state.retire()
+            #expect(state.receivedAccessRemoval(hasOpenSession: true, accessRestricted: false) == .none)
+            #expect(state.receivedCompleteCatalog(hasOpenSession: true, accessRestricted: false) == .none)
+            #expect(!state.isActive && !state.isOpenPending)
+        }
+    }
 }
