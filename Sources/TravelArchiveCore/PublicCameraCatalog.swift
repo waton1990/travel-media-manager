@@ -123,16 +123,26 @@ public enum PublicCameraMetadata {
     }
 }
 
+/// A direct public ICCameraFile.sidecarFiles reference, never a filename match.
+public struct PublicCameraSidecar: Sendable {
+    public let id: String
+    public let name: String
+    public init(id: String, name: String) { self.id = id; self.name = name }
+}
+
 public struct PublicCameraFile: Sendable {
     public let id: String
     public let name: String
     public let size: Int64
     public let kind: MediaKind
     public let relatedUUID: String?
+    public let sidecars: [PublicCameraSidecar]
     public let evidence: CameraCaptureEvidence
-    public init(id: String, name: String, size: Int64, kind: MediaKind, relatedUUID: String?, evidence: CameraCaptureEvidence) {
+    public init(id: String, name: String, size: Int64, kind: MediaKind, relatedUUID: String?, evidence: CameraCaptureEvidence,
+                sidecars: [PublicCameraSidecar] = []) {
         self.id = id; self.name = name; self.size = size; self.kind = kind
         self.relatedUUID = relatedUUID; self.evidence = evidence
+        self.sidecars = sidecars
     }
 }
 
@@ -151,6 +161,8 @@ public enum PublicCameraCatalog {
     /// catalog. Names, camera make/model, groupUUID and RAW links never pair Live
     /// Photos or determine who captured an asset. Downloaded pairs still have
     /// to pass LivePhotoPairVerifier before either component is committed.
+    /// A singleton relatedUUID is also present on ordinary JPG/PNG/video assets;
+    /// only a direct still/video sidecar reference establishes a required mate.
     public static func plan(files: [PublicCameraFile], request: DeviceArchiveRequest,
                             deviceID: String, deviceName: String) throws -> PublicCameraPlan {
         try request.validateBasics()
@@ -159,7 +171,16 @@ public enum PublicCameraCatalog {
         }
         var groups: [String: [PublicCameraFile]] = [:]
         var invalidRelationships = Set<String>()
+        var requiredLinks: [String: Set<String>] = [:]
         for file in files {
+            for sidecar in file.sidecars {
+                let sidecarKind = kind(filename: sidecar.name)
+                guard (file.kind == .photo && sidecarKind == .video) ||
+                      (file.kind == .video && sidecarKind == .photo) else { continue }
+                // AAE/XMP and RAW+JPG references are not Live Photo evidence.
+                requiredLinks[file.id, default: []].insert(sidecar.id)
+                requiredLinks[sidecar.id, default: []].insert(file.id)
+            }
             if let related = file.relatedUUID, !related.isEmpty {
                 // Apple's contract is equality, not a UUID parser or case fold.
                 // Bound malformed input without preventing unrelated imports.
@@ -180,12 +201,15 @@ public enum PublicCameraCatalog {
             let observedDays = group.reduce(into: chosenDays) { $0.formUnion($1.evidence.observedDays) }
             let matchingDay = observedDays.sorted().first { request.start <= $0 && $0 <= request.end }
             let primary = group.first(where: { $0.kind == .photo }) ?? group[0]
+            let groupIDs = Set(group.map(\.id))
             var problem: String?
             if invalidRelationships.contains(groupID) {
                 problem = "公开关联标识无效，未按名称猜测实况配对，暂不能归档该素材。"
             } else if group.contains(where: { $0.evidence.date.hasConflict }) || chosenDays.count > 1 {
                 problem = "明确关联素材的拍摄日期有冲突，未自动拆分或导入；请核对日期后重新扫描。"
-            } else if groupID.hasPrefix("related:") && !(group.count == 2 && group.filter({ $0.kind == .photo }).count == 1 && group.filter({ $0.kind == .video }).count == 1) {
+            } else if group.contains(where: { !(requiredLinks[$0.id] ?? []).isSubset(of: groupIDs.subtracting([$0.id])) }) {
+                problem = "公开目录明确列出的照片或视频伴随组件缺失，或关联标识不一致，未拆分导入。"
+            } else if group.count > 1 && !(group.count == 2 && group.filter({ $0.kind == .photo }).count == 1 && group.filter({ $0.kind == .video }).count == 1) {
                 problem = "公开关联标识没有对应一张照片和一段视频的完整组合，未将缺失或多余组件降级为独立素材。"
             } else if group.contains(where: { !DeviceMediaPlanner.hasSafeName($0.name) || $0.size <= 0 || $0.size > Int64.max / 2 }) {
                 problem = "公开目录中的文件名或大小无效，暂不能安全归档。"

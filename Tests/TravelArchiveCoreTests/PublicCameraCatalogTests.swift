@@ -19,9 +19,9 @@ struct PublicCameraCatalogTests {
     }
     private func file(_ id: String, kind: MediaKind = .photo, related: String? = nil,
                       capture: CaptureDay? = CaptureDay("2026-10-13")!, proof: CameraCaptureEvidence? = nil,
-                      name: String? = nil, size: Int64 = 10) -> PublicCameraFile {
+                      name: String? = nil, size: Int64 = 10, sidecars: [PublicCameraSidecar] = []) -> PublicCameraFile {
         PublicCameraFile(id: id, name: name ?? "\(id).\(kind == .video ? "MOV" : "HEIC")", size: size,
-            kind: kind, relatedUUID: related, evidence: proof ?? evidence(capture))
+            kind: kind, relatedUUID: related, evidence: proof ?? evidence(capture), sidecars: sidecars)
     }
     private func plan(_ files: [PublicCameraFile]) throws -> PublicCameraPlan {
         try PublicCameraCatalog.plan(files: files, request: request, deviceID: "session", deviceName: "测试设备")
@@ -88,13 +88,47 @@ struct PublicCameraCatalogTests {
         #expect(independent.assets.count == 2 && independent.report.files.allSatisfy { $0.companionIDs.isEmpty })
     }
 
-    @Test func incompleteAssociationAndCaseDistinctValuesRemainBlocked() throws {
-        let single = try plan([file("only", related: "one-component")])
+    @Test func explicitlyMissingCompanionAndMismatchedRelatedValuesRemainBlocked() throws {
+        let single = try plan([file("only", related: "one-component",
+            sidecars: [PublicCameraSidecar(id: "missing", name: "motion.MOV")])])
         #expect(single.report.files.isEmpty && single.assets.count == 1 && single.assets[0].fileIDs.isEmpty)
         #expect(single.report.issues.contains { $0.isBlocking && $0.scope == .assets(["related:one-component"]) })
-        let notEqual = try plan([file("photo", related: "Related"), file("video", kind: .video, related: "related")])
+        let notEqual = try plan([file("photo", related: "Related", sidecars: [PublicCameraSidecar(id: "video", name: "different-name.MOV")]),
+            file("video", kind: .video, related: "related")])
         #expect(notEqual.report.files.isEmpty && notEqual.assets.count == 2)
         #expect(notEqual.report.issues.filter(\.isBlocking).count == 2)
+    }
+
+    @Test func singleRelatedIdentifiersDoNotMisclassifyOrdinaryAssetsAsIncompleteLive() throws {
+        // Structural counts from the historical public probe: six HEIC+MOV
+        // groups plus two JPG, one MOV, and six PNG singleton related IDs.
+        var files: [PublicCameraFile] = []
+        for index in 0..<6 {
+            files.append(file("p-\(index)", related: "live-\(index)",
+                sidecars: [PublicCameraSidecar(id: "v-\(index)", name: "motion-\(index).MOV")]))
+            files.append(file("v-\(index)", kind: .video, related: "live-\(index)"))
+        }
+        for index in 0..<2 { files.append(file("jpg-\(index)", related: "single-jpg-\(index)", name: "ordinary-\(index).JPG")) }
+        files.append(file("movie", kind: .video, related: "single-video"))
+        for index in 0..<6 { files.append(file("png-\(index)", related: "single-png-\(index)", name: "ordinary-\(index).PNG")) }
+        let output = try plan(files)
+        #expect(output.report.canArchive && output.report.files.count == 21 && output.assets.count == 15)
+        #expect(output.report.files.filter { $0.companionIDs.isEmpty }.count == 9)
+        #expect(output.report.files.filter { $0.companionIDs.count == 1 }.count == 12)
+        let differentCase = try plan([file("p", related: "Related"), file("v", kind: .video, related: "related")])
+        #expect(differentCase.report.canArchive && differentCase.assets.count == 2)
+        #expect(differentCase.report.files.allSatisfy { $0.companionIDs.isEmpty })
+    }
+
+    @Test func nonMediaAndSameKindSidecarsDoNotAssertLivePhotoRelationships() throws {
+        let output = try plan([file("ordinary", related: "single", sidecars: [
+            PublicCameraSidecar(id: "edit", name: "edits.AAE"), PublicCameraSidecar(id: "xmp", name: "metadata.XMP"),
+            PublicCameraSidecar(id: "raw", name: "original.DNG")])])
+        #expect(output.report.canArchive && output.report.files.count == 1 && output.report.issues.isEmpty)
+        #expect(output.report.files[0].companionIDs.isEmpty)
+        let absentUUID = try plan([file("p", sidecars: [PublicCameraSidecar(id: "v", name: "companion.MOV")]),
+            file("v", kind: .video)])
+        #expect(absentUUID.report.files.isEmpty && absentUUID.report.issues.filter(\.isBlocking).count == 2)
     }
 
     @Test func extraOrWrongKindComponentsAreNotSilentlySplit() throws {

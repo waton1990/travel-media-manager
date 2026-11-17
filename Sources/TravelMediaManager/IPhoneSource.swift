@@ -158,6 +158,7 @@ final class IPhoneSource: NSObject, ObservableObject {
             catalogFrozen = true
             try requireOriginalSession()
             let allFiles = try collectFiles(selected)
+            let catalogIDs = Dictionary(uniqueKeysWithValues: allFiles.map { (ObjectIdentifier($0), UUID().uuidString) })
             let supported = allFiles.filter { PublicCameraCatalog.kind(filename: filename($0)) != nil }
             var mapped: [PublicCameraFile] = []
             var records: [String: CameraFileRecord] = [:]
@@ -176,10 +177,17 @@ final class IPhoneSource: NSObject, ObservableObject {
                 let evidence = try PublicCameraMetadata.resolve(metadata: metadata, catalogDate: file.creationDate,
                     exifDate: file.exifCreationDate, gpsString: file.gpsString,
                     timeZone: TimeZone(identifier: request.timeZoneIdentifier)!)
-                let id = UUID().uuidString
+                let id = catalogIDs[ObjectIdentifier(file)]!
+                let sidecars = try (file.sidecarFiles ?? []).compactMap { item -> PublicCameraSidecar? in
+                    guard let sidecar = item as? ICCameraFile else { return nil }
+                    guard let sidecarID = catalogIDs[ObjectIdentifier(sidecar)] else {
+                        throw ArchiveError.invalid("公开伴随文件目录已变化，请重新扫描。")
+                    }
+                    return PublicCameraSidecar(id: sidecarID, name: filename(sidecar))
+                }
                 records[id] = CameraFileRecord(file)
                 mapped.append(PublicCameraFile(id: id, name: name, size: file.fileSize, kind: kind,
-                    relatedUUID: file.relatedUUID, evidence: evidence))
+                    relatedUUID: file.relatedUUID, evidence: evidence, sidecars: sidecars))
             }
             try checkGeneration(epoch)
             try requireOriginalSession()
@@ -369,7 +377,14 @@ final class IPhoneSource: NSObject, ObservableObject {
         return try await request(seconds: 15, timeoutMessage: "设备元数据读取超时，已取消整个扫描；没有跳过未检查的原件。") { complete in
             file.requestMetadataDictionary(options: nil) { metadata, error in
                 DispatchQueue.main.async {
-                    if let error { complete(.failure(Self.frameworkError("无法读取公开元数据", error))) }
+                    if let error {
+                        let native = error as NSError
+                        if native.domain == ICErrorDomain, native.code == ICReturnMetadataError.Code.notAvailable.rawValue {
+                            // A documented absence is not a transport failure.
+                            // The date resolver visibly labels any fallback.
+                            complete(.success([:]))
+                        } else { complete(.failure(Self.frameworkError("无法读取公开元数据", error))) }
+                    }
                     else { complete(.success(metadata ?? [:])) }
                 }
             }
@@ -499,19 +514,22 @@ private struct CameraFileRecord {
     private let device: ICCameraDevice?
     private let related: String?
     private let group: String?
+    private let sidecarObjects: Set<ObjectIdentifier>
     init(_ file: ICCameraFile) {
         self.file = file; name = file.name; originalFilename = file.originalFilename
         size = file.fileSize; modified = file.modificationDate; created = file.creationDate
         fileModified = file.fileModificationDate; fileCreated = file.fileCreationDate
         objectHandle = file.ptpObjectHandle; device = file.device
         related = file.relatedUUID; group = file.groupUUID
+        sidecarObjects = Set((file.sidecarFiles ?? []).map(ObjectIdentifier.init))
     }
     func matchesIdentity(_ candidate: ICCameraFile) -> Bool {
         file === candidate && name == candidate.name && originalFilename == candidate.originalFilename &&
             size == candidate.fileSize && modified == candidate.modificationDate &&
             fileModified == candidate.fileModificationDate && fileCreated == candidate.fileCreationDate &&
             objectHandle == candidate.ptpObjectHandle && device === candidate.device &&
-            related == candidate.relatedUUID && group == candidate.groupUUID
+            related == candidate.relatedUUID && group == candidate.groupUUID &&
+            sidecarObjects == Set((candidate.sidecarFiles ?? []).map(ObjectIdentifier.init))
     }
     func matchesCurrent() -> Bool { matchesIdentity(file) && created == file.creationDate }
 }
