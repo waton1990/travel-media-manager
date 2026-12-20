@@ -11,5 +11,3 @@
 *.icns binary
 *.png binary
 *.gif binary
-# Preserve upstream notices byte-for-byte, including original line endings.
-third-party/** -text -whitespace

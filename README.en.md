@@ -35,7 +35,7 @@ bash scripts/test-app-model.sh
 bash scripts/test-place-resolution.sh
 ```
 
-The application is produced at `outputs/旅行素材管家.app`, ad-hoc signed by default. The current app uses Apple system frameworks and no embedded Python USB runtime. Legacy Python sources, tests and license notices remain for historical maintenance; see [dependencies](docs/DEPENDENCIES.md). Offline tests do not replace untested real-device scenarios.
+The application is produced at `outputs/旅行素材管家.app`, ad-hoc signed by default. The current app uses Apple system frameworks only; see [dependencies and licensing](docs/DEPENDENCIES.md). Offline tests do not replace untested real-device scenarios.
 
 On November 17, 2026, a small sample passed on macOS 27.2.1 and iOS 27.0.1: date filtering, individual selection under Unknown Location, one Live Photo and one standalone video. Complete mode produced three files; still-only mode produced two. Both outputs matched the existing local baseline by direct byte comparison and SHA-256. Apple `PHLivePhoto` fully loaded the pair, and AVFoundation reported the videos playable. This was not a full-frame decode or complete human playback test. Real GPS-to-city results, extreme date boundaries, disconnection, catalog changes and interrupted copying remain outside this sample. See the [build and acceptance notes](docs/APP_STORE_BUILD.md).
 

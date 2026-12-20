@@ -17,7 +17,6 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_DIRECTORIES = {
     "Sources", "Tests", "scripts", "packaging", "docs", "assets", ".github",
-    "third-party",
 }
 ALLOWED_ROOT_FILES = {
     "Package.swift", "Package.resolved", "README.md", "README.en.md", "LICENSE",
@@ -27,7 +26,7 @@ ALLOWED_ROOT_FILES = {
 REQUIRED_FILES = {
     "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CONTRIBUTING.md",
     "SECURITY.md", "CHANGELOG.md", "docs/PRIVACY.md", "docs/USER_GUIDE.md",
-    "Package.swift", "scripts/usb-helper-requirements.lock",
+    "Package.swift",
 }
 LOCAL_OUTPUT_DIRECTORIES = {
     ".git", ".build", ".swiftpm", "work", "outputs", "dist", ".venv", "venv",

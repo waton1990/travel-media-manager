@@ -2,7 +2,7 @@
 
 ## 2026-11-17：原生 USB 候选 build13
 
-当前构建配置为 **0.3.2 / build13，macOS 14.0 或更新版本**。USB 导入改用系统公开的 ImageCaptureCore 接口，直接编译进 Swift 主程序。构建脚本不再生成、复制或签名 Python USB helper，不打包 Python 运行库、PyInstaller 归档或旧 USB 依赖，也不再声明 SBPL 临时例外。自动判断“由我拍摄”不属于这个候选的功能。
+当前构建配置为 **0.3.2 / build13，macOS 14.0 或更新版本**。USB 导入改用系统公开的 ImageCaptureCore 接口，直接编译进 Swift 主程序。构建脚本不生成、复制或签名 Python USB helper，不打包 Python 运行库、PyInstaller 归档或旧 USB 依赖，也不声明 SBPL 临时例外。自动判断“由我拍摄”不属于这个候选的功能。
 
 本地沙盒候选已构建，并通过 Developer ID 签名与原生包结构检查；2026-11-17 完成下述新通道的小样本真机验收。独立商店提交包仍在准备，最终包审计未完成，尚未上传或重新提交 build13。旧版本的签名、上传与审核记录不计作新包验证结果。
 
@@ -18,11 +18,11 @@ python3 -m unittest discover -s Tests/StorePackagingTests -v
 
 `build-store-app.sh` 使用显式指定的 Developer ID Application 身份生成本机沙盒候选，保留 hardened runtime 和安全时间戳。它不创建证书，也不执行 App Store 上传。输出位于 `outputs/app-store/`，只有验证成功才替换上一次候选；旧包另存到同目录的 `previous-build.*`。
 
-`scripts/build-app.sh` 同样构建原生 Swift 应用，不再打包旧 USB helper。设置 `TRAVEL_SIGNING_IDENTITY` 时使用 Developer ID 签名；未设置时生成仅供本机开发的 ad-hoc 签名包。两种入口均使用当前公开沙盒权限并检查原生包结构；商店分发打包入口仍要求通过真实 Developer ID 候选验证。
+`scripts/build-app.sh` 同样构建原生 Swift 应用，不打包旧 USB helper。设置 `TRAVEL_SIGNING_IDENTITY` 时使用 Developer ID 签名；未设置时生成仅供本机开发的 ad-hoc 签名包。两种入口均使用当前公开沙盒权限并检查原生包结构；商店分发打包入口仍要求通过真实 Developer ID 候选验证。
 
 ## 包结构与权限
 
-主应用保留 `io.github.waton1990.travel-media-manager` bundle ID。包内只有 `Contents/MacOS/TravelMediaManager` 一个 Mach-O。ImageCaptureCore 等系统框架由 macOS 提供，不复制进应用。资源包括图标、隐私清单、实际权限记录以及当前版本的 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；旧 `third-party/` Python 通知树不再整体复制进应用。
+主应用保留 `io.github.waton1990.travel-media-manager` bundle ID。包内只有 `Contents/MacOS/TravelMediaManager` 一个 Mach-O。ImageCaptureCore 等系统框架由 macOS 提供，不复制进应用。资源包括图标、隐私清单、实际权限记录以及当前版本的 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；不复制任何旧 Python 通知树。
 
 主程序声明以下公开权限，全部为 `true`：
 

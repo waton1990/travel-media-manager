@@ -15,22 +15,22 @@
 
 ## 开发环境
 
-当前 build 13 要求 macOS 14 或更新版本，使用包含 Swift Testing 的 Xcode 或 Command Line Tools。主应用采用 Apple 系统框架，不再内嵌 Python USB 运行库。普通合成测试不连接手机，公开 USB 通道仍需单独记录真机验收。
+当前版本要求 macOS 14 或更新版本，使用包含 Swift Testing 的 Xcode 或 Command Line Tools。主应用采用 Apple 系统框架，不内嵌 Python USB 运行库。普通合成测试不连接手机，公开 USB 通道仍需单独记录真机验收。
 
 ```sh
 bash scripts/test.sh
 bash scripts/test-app-model.sh
 bash scripts/test-place-resolution.sh
+python3 -m unittest discover -s Tests/StorePackagingTests -v
 ```
 
-完整打包使用 `bash scripts/build-app.sh`。旧 Python USB 工具、锁文件与 `Tests/USBHelperTests` 保留用于历史版本维护，单独运行它们的测试不等于验证当前 iPhone 通道。源码目录分别为：
+完整打包使用 `bash scripts/build-app.sh`。源码目录分别为：
 
 | 目录 | 内容 |
 | --- | --- |
 | `Sources/TravelArchiveCore` | 日期、地点选择、路径保护、复制与校验 |
 | `Sources/TravelMediaManager` | SwiftUI 界面、状态管理、USB 调用与城市查询 |
-| `scripts/iphone_usb_helper.py` | 历史 USB 实现，不进入 build 13 应用 |
-| `Tests` | 核心、公开媒体映射、AppModel、地点解析及历史 USB 测试 |
+| `Tests` | 核心、公开媒体映射、AppModel、地点解析与打包检查 |
 
 ## 提交修改
 

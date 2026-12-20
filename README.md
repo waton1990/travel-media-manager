@@ -61,7 +61,7 @@
 
 ## 从源码构建
 
-需要 macOS 14 或更新版本，以及包含 Swift Testing 的 Xcode 或 Command Line Tools。当前主应用使用 Apple 系统框架，不再构建或内嵌 Python USB 组件。
+需要 macOS 14 或更新版本，以及包含 Swift Testing 的 Xcode 或 Command Line Tools。主应用仅使用 Apple 系统框架。
 
 ```sh
 bash scripts/build-app.sh
@@ -81,10 +81,10 @@ bash scripts/test-place-resolution.sh
 
 2026-11-17，当前公开 USB 通道在 macOS 27.2.1 与 iOS 27.0.1 上完成小样本验收：按日期扫描，在“位置未知”中逐项选择一张实况照片和一段独立视频；完整模式导出 3 个文件，仅静态模式导出 2 个文件。两次输出与既有本地基线逐字节及 SHA-256 一致；完整实况通过 Apple `PHLivePhoto` 加载，视频通过 AVFoundation 可播放性检查。没有进行逐帧解码或完整人工播放，断连、目录变化及复制中断等边界仍待验证。详细范围见[构建与验收说明](docs/APP_STORE_BUILD.md)。
 
-离线测试验证选择、复制与校验规则，不能替代未覆盖的真机场景。旧 Python 组件与测试保留在仓库用于历史版本维护，不属于 build 13 应用运行依赖，详见[依赖说明](docs/DEPENDENCIES.md)。
+离线测试验证选择、复制与校验规则，不能替代未覆盖的真机场景。依赖与许可范围见[依赖说明](docs/DEPENDENCIES.md)。
 
 ## 反馈与许可证
 
 通过 [Issues](https://github.com/waton1990/travel-media-manager/issues)反馈系统版本、设备型号、步骤和错误文字，**不要上传私人媒体、设备标识或未脱敏日志**。贡献前请阅读[贡献说明](CONTRIBUTING.md)，候选改进见[后续计划](docs/ROADMAP.md)。
 
-原创代码采用 **GPL-3.0-or-later**，详见 [LICENSE](LICENSE)。第三方材料保留原许可和版权；历史依赖的通知不会因主应用迁移而删除。软件按许可证提供，不附带适用性保证。
+原创代码采用 **GPL-3.0-or-later**，详见 [LICENSE](LICENSE)。软件按许可证提供，不附带适用性保证。
