@@ -74,11 +74,12 @@ final class IPhoneSource: ObservableObject {
             DeviceMediaItem(id: "tianjin-still", name: "IMG_0001.HEIC", kind: .photo, size: 2_500_000, captureDay: day, dateBasis: "合成日期"),
             DeviceMediaItem(id: "unknown-video", name: "IMG_0003.MOV", kind: .video, size: 4_000_000, captureDay: day, dateBasis: "合成日期")
         ]
+        let captured = CameraOriginAssessment(verdict: .capturedHere, reason: "本机相机拍摄（Apple iPhone 18 Pro Max）")
         let assets = [
-            DeviceTravelAsset(id: "beijing", name: "IMG_0001.HEIC", kind: .photo, captureDay: day, coordinate: GeoCoordinate(latitude: 39.9042, longitude: 116.4074), fileIDs: ["beijing-still", "beijing-video"]),
-            DeviceTravelAsset(id: "tianjin", name: "IMG_0001.HEIC", kind: .photo, captureDay: day, coordinate: GeoCoordinate(latitude: 39.0842, longitude: 117.2009), fileIDs: ["tianjin-still"]),
-            DeviceTravelAsset(id: "unknown", name: "IMG_0003.MOV", kind: .video, captureDay: day, coordinate: nil, fileIDs: ["unknown-video"]),
-            DeviceTravelAsset(id: "unavailable", name: "IMG_0004.HEIC", kind: .photo, captureDay: day, coordinate: nil, fileIDs: [])
+            DeviceTravelAsset(id: "beijing", name: "IMG_0001.HEIC", kind: .photo, captureDay: day, coordinate: GeoCoordinate(latitude: 39.9042, longitude: 116.4074), fileIDs: ["beijing-still", "beijing-video"], origin: captured),
+            DeviceTravelAsset(id: "tianjin", name: "IMG_0001.HEIC", kind: .photo, captureDay: day, coordinate: GeoCoordinate(latitude: 39.0842, longitude: 117.2009), fileIDs: ["tianjin-still"], origin: CameraOriginAssessment(verdict: .needsReview, reason: "未读取到可用拍摄信息，无法判断来源")),
+            DeviceTravelAsset(id: "unknown", name: "IMG_0003.MOV", kind: .video, captureDay: day, coordinate: nil, fileIDs: ["unknown-video"], origin: captured),
+            DeviceTravelAsset(id: "unavailable", name: "IMG_0004.HEIC", kind: .photo, captureDay: day, coordinate: nil, fileIDs: [], origin: CameraOriginAssessment(verdict: .excluded, reason: "缺少相机拍摄信息（可能是保存、下载或截屏）"))
         ]
         locationGroups = try DevicePlaceSelection.groups(assets: assets, resolvedPlaceNames: ["beijing": "中国 · 北京市", "tianjin": combineKnownCity ? "中国 · 北京市" : "中国 · 天津市"])
         progress(ScanProgress(visitedFiles: 4, currentFile: "合成目录读取完成"))

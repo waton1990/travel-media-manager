@@ -205,6 +205,23 @@ struct ModelChecks {
             try expect(transfer.phone.validationCount == 2 && transfer.phone.finishAccessCount == 1,
                        "model uses bounded original checks and releases access after either outcome")
         }
+        let originModel = makeSyntheticModel(destination: destination)
+        await Task.yield()
+        originModel.scan()
+        try await finish(originModel)
+        try expect(originModel.capturedHereCount == 2 && originModel.needsReviewCount == 1 && originModel.excludedCount == 1,
+                   "origin summary counts captured-here, needs-review and excluded assets")
+        let originBeijing = originModel.locationGroups.first { $0.name.contains("北京") }!.id
+        originModel.selectCapturedHere(in: originBeijing)
+        try expect(originModel.selectedAssetCount == 1 && originModel.selectedGroupIDs == [originBeijing] && originModel.preview?.fileCount == 2 && originModel.canArchive,
+                   "one-click captured selection keeps only this-device assets in a city")
+        let originTianjin = originModel.locationGroups.first { $0.name.contains("天津") }!.id
+        originModel.selectCapturedHere(in: originTianjin)
+        try expect(originModel.selectedAssetCount == 1 && originModel.selectedGroupIDs == [originBeijing],
+                   "a city with no captured-here assets ignores the quick selection")
+        originModel.selectCapturedHere(in: DevicePlaceSelection.unknownGroupID)
+        try expect(originModel.selectedUnknownAssetIDs == ["unknown"] && originModel.selectedAssetCount == 2 && originModel.canArchive,
+                   "unknown-location quick selection picks its captured-here asset independently")
         print("PASS: \(passedChecks) AppModel integration checks; local synthetic data only, no USB/network/media access.")
     }
     @MainActor

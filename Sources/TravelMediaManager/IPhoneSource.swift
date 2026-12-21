@@ -237,7 +237,10 @@ final class IPhoneSource: NSObject, ObservableObject {
                 await closeCurrentSession()
                 try checkGeneration(epoch)
             }
-            statusMessage = "已找到所选日期内 \(plan.assets.count) 项素材；无法自动判断是否本人拍摄，请逐项核对。预览和归档期间请保持手机连接并解锁。"
+            let originCaptured = plan.assets.filter { $0.origin.verdict == .capturedHere }.count
+            let originReview = plan.assets.filter { $0.origin.verdict == .needsReview }.count
+            let originExcluded = plan.assets.filter { $0.origin.verdict == .excluded }.count
+            statusMessage = "已找到所选日期内 \(plan.assets.count) 项素材：按公开拍摄信息推断，本机拍摄 \(originCaptured) 项、待确认 \(originReview) 项、已排除 \(originExcluded) 项。请核对后选择；预览和归档期间请保持手机连接并解锁。"
             return report
         } catch {
             let failure = context.failure ?? error

@@ -174,7 +174,7 @@ struct ArchiveView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                Text("请核对文件名、日期和类型后选择。结果可能含保存或收到的素材，不会自动判定拍摄者。城市可全选，展开后可逐项取消；默认不选任何素材。")
+                Text("来源按公开拍摄信息（相机型号、镜头参数、位置与日期）自动推断：本机拍摄 \(model.capturedHereCount) 项 · 待确认 \(model.needsReviewCount) 项 · 已排除 \(model.excludedCount) 项。保存、下载或截屏通常缺少相机拍摄信息，默认列入“已排除”，仍可展开手动勾选。默认不选任何素材。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -193,18 +193,23 @@ struct ArchiveView: View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
+                    Button("选择本机拍摄（\(model.capturedHereCount(in: group))）") { model.selectCapturedHere(in: group.id) }
+                        .disabled(model.capturedHereCount(in: group) == 0)
                     Button("全选") { model.selectLocation(group.id, selected: true) }
                     Button("取消全选") { model.selectLocation(group.id, selected: false) }
                 }
-                ForEach(group.assets) { asset in
-                    assetChoice(asset, in: group)
-                }
+                assetList(in: group)
             }
             .padding(.top, 10)
         } label: {
             HStack(spacing: 12) {
-                Text(group.name).font(.system(size: 13, weight: .medium))
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(group.name).font(.system(size: 13, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(model.originSummary(in: group))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
                 Text("已选 \(model.selectedCount(in: group)) / \(group.assets.count) 项")
                     .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
@@ -212,6 +217,38 @@ struct ArchiveView: View {
         }
         .padding(11)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func assetList(in group: DevicePlaceGroup) -> some View {
+        let visible = group.assets.filter { $0.origin.verdict != .excluded }
+        let excluded = group.assets.filter { $0.origin.verdict == .excluded }
+        ForEach(visible) { asset in
+            assetChoice(asset, in: group)
+        }
+        if !excluded.isEmpty {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(excluded) { asset in
+                        assetChoice(asset, in: group)
+                    }
+                }
+                .padding(.top, 8)
+            } label: {
+                Text("已排除 \(excluded.count) 项 · 展开可逐个核对并手动勾选")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func originColor(_ verdict: CameraOriginVerdict) -> Color {
+        switch verdict {
+        case .capturedHere: return .green
+        case .needsReview: return .orange
+        case .excluded: return .secondary
+        }
     }
 
     private func assetChoice(_ asset: DeviceTravelAsset, in group: DevicePlaceGroup) -> some View {
@@ -227,6 +264,18 @@ struct ArchiveView: View {
                     .textSelection(.enabled)
                 Text("\(asset.captureDay.description) · \(asset.fileIDs.count == 2 ? "实况照片" : asset.kind.label)")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(asset.origin.verdict.label)
+                        .font(.system(size: 10, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(originColor(asset.origin.verdict).opacity(0.16), in: Capsule())
+                        .foregroundStyle(originColor(asset.origin.verdict))
+                    Text(asset.origin.reason)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .toggleStyle(.checkbox)
@@ -236,22 +285,30 @@ struct ArchiveView: View {
     private func unknownLocationGroup(_ group: DevicePlaceGroup) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 12) {
-                Text("没有可确认的位置，不会自动加入旅行。请根据文件名和拍摄日期逐项勾选。")
+                Text("没有可确认的位置，不会自动加入旅行。请根据来源、文件名和拍摄日期核对后逐项勾选。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                ForEach(group.assets) { asset in
-                    assetChoice(asset, in: group)
+                HStack {
+                    Button("选择本机拍摄（\(model.capturedHereCount(in: group))）") { model.selectCapturedHere(in: group.id) }
+                        .disabled(model.capturedHereCount(in: group) == 0)
                 }
+                assetList(in: group)
             }
             .padding(.top, 10)
         } label: {
             HStack(spacing: 12) {
-                Text("位置未知").font(.system(size: 13, weight: .medium))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("位置未知").font(.system(size: 13, weight: .medium))
+                    Text(model.originSummary(in: group))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 0)
-                Text("\(group.assets.count) 项 · 展开选择")
+                Text("已选 \(model.selectedCount(in: group)) / \(group.assets.count) 项 · 展开选择")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
         .padding(11)

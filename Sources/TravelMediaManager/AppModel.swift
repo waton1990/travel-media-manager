@@ -174,6 +174,15 @@ final class AppModel: ObservableObject {
     var matchedAssetCount: Int { locationGroups.reduce(0) { $0 + $1.assets.count } }
     var selectedAssetCount: Int { selectedAssets.count }
     var hasPlaceSelection: Bool { !selectedAssets.isEmpty }
+    var capturedHereCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .capturedHere }.count }
+    }
+    var needsReviewCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .needsReview }.count }
+    }
+    var excludedCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .excluded }.count }
+    }
     private var selectedAssets: [DeviceTravelAsset] {
         locationGroups.flatMap { group in
             group.isUnknown
@@ -183,7 +192,7 @@ final class AppModel: ObservableObject {
     }
     var inputHint: String {
         if hasDeviceSelection {
-            return "已找到所选日期内的素材，可能包含保存或收到的照片和视频。请展开地点核对并选择本次旅行素材。"
+            return "已找到所选日期内的素材，已按公开拍摄信息分为本机拍摄、待确认与已排除。请展开地点核对并选择本次旅行素材。"
         }
         do { _ = try makeRequest(); return "准备好后，扫描所选日期内的素材。" }
         catch { return error.localizedDescription }
@@ -259,6 +268,36 @@ final class AppModel: ObservableObject {
         guard !isBusy, phase == .ready,
               locationGroups.contains(where: { $0.isUnknown && $0.assets.contains(where: { $0.id == assetID }) }) else { return }
         if selected { selectedUnknownAssetIDs.insert(assetID) } else { selectedUnknownAssetIDs.remove(assetID) }
+        updateDeviceSelection()
+    }
+
+    func capturedHereCount(in group: DevicePlaceGroup) -> Int {
+        group.assets.filter { $0.origin.verdict == .capturedHere }.count
+    }
+
+    func originSummary(in group: DevicePlaceGroup) -> String {
+        let captured = group.assets.filter { $0.origin.verdict == .capturedHere }.count
+        let review = group.assets.filter { $0.origin.verdict == .needsReview }.count
+        let excluded = group.assets.filter { $0.origin.verdict == .excluded }.count
+        var parts: [String] = []
+        if captured > 0 { parts.append("本机拍摄 \(captured)") }
+        if review > 0 { parts.append("待确认 \(review)") }
+        if excluded > 0 { parts.append("已排除 \(excluded)") }
+        return parts.isEmpty ? "没有素材" : parts.joined(separator: " · ")
+    }
+
+    /// One-click selection of assets that public metadata traces to the
+    /// dominant camera device. Suggestions remain reversible per item.
+    func selectCapturedHere(in groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let captured = group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id)
+        guard !captured.isEmpty else { return }
+        if group.isUnknown {
+            selectedUnknownAssetIDs = Set(captured)
+        } else {
+            selectedGroupIDs.insert(groupID)
+            excludedKnownAssetIDs = Set(group.assets.map(\.id)).subtracting(captured)
+        }
         updateDeviceSelection()
     }
 

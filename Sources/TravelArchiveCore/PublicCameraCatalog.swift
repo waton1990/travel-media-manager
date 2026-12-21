@@ -10,13 +10,30 @@ public struct CameraCaptureEvidence: Sendable {
     public let observedDays: Set<CaptureDay>
     public let coordinate: GeoCoordinate?
     public let warnings: [String]
+    /// Public camera-identity evidence only; never used to assert authorship.
+    public let origin: CameraOriginEvidence
 
-    public init(date: DeviceDateResolution, observedDays: Set<CaptureDay>, coordinate: GeoCoordinate?, warnings: [String] = []) {
+    public init(date: DeviceDateResolution, observedDays: Set<CaptureDay>, coordinate: GeoCoordinate?, warnings: [String] = [],
+                origin: CameraOriginEvidence = .unavailable) {
         self.date = date; self.observedDays = observedDays; self.coordinate = coordinate; self.warnings = warnings
+        self.origin = origin
     }
 }
 
 public enum PublicCameraMetadata {
+    private static let cameraParameterKeys: Set<String> = [
+        "LensModel", "FNumber", "ExposureTime", "FocalLength", "FocalLenIn35mmFilm",
+        "FocalLengthIn35mmFilm", "ISOSpeedRatings", "ApertureValue", "ShutterSpeedValue"
+    ]
+
+    private static func cameraText(_ value: Any?) -> String? {
+        guard let text = value as? String else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 128,
+              !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        return trimmed
+    }
+
     /// ImageCaptureCore dictionaries can have wrappers. Only explicit ImageIO
     /// capture/GPS fields and qualified QuickTime fields are interpreted.
     public static func resolve(metadata: [AnyHashable: Any]?, catalogDate: Date?, exifDate: Date?,
@@ -25,6 +42,10 @@ public enum PublicCameraMetadata {
         var coordinates: [GeoCoordinate] = []
         var warnings: [String] = []
         var visited = 0
+        var sawMetadataKey = false
+        var cameraMake: String?
+        var cameraModel: String?
+        var hasCaptureParameters = false
         let quickDateKeys = Set([AVMetadataKey.quickTimeMetadataKeyCreationDate.rawValue,
                                 AVMetadataIdentifier.quickTimeMetadataCreationDate.rawValue])
         func walk(_ value: Any, depth: Int) throws {
@@ -37,6 +58,7 @@ public enum PublicCameraMetadata {
                     visited += 1
                     guard visited <= 4000 else { throw ArchiveError.invalid("设备元数据字段过多，已停止扫描。") }
                     if let key = rawKey as? String {
+                        sawMetadataKey = true
                         if key == (kCGImagePropertyExifDateTimeOriginal as String) || quickDateKeys.contains(key) {
                             dates.append(DeviceCaptureDateResolver.resolve(metadata: [key: child], deviceDate: nil, timeZone: timeZone))
                         } else if key == (kCGImagePropertyGPSDictionary as String), let gps = child as? NSDictionary {
@@ -45,6 +67,12 @@ public enum PublicCameraMetadata {
                         } else if key == "com.apple.quicktime.location.ISO6709", let value = child as? String {
                             if let coordinate = iso6709(value) { coordinates.append(coordinate) }
                             else { warnings.append("视频的公开位置格式无法识别，未据此推断城市。") }
+                        } else if key == "Make" || key == "com.apple.quicktime.make" {
+                            if cameraMake == nil { cameraMake = cameraText(child) }
+                        } else if key == "Model" || key == "com.apple.quicktime.model" {
+                            if cameraModel == nil { cameraModel = cameraText(child) }
+                        } else if cameraParameterKeys.contains(key), !(child is NSNull) {
+                            hasCaptureParameters = true
                         }
                     }
                     if child is NSDictionary || child is NSArray { try walk(child, depth: depth + 1) }
@@ -83,9 +111,13 @@ public enum PublicCameraMetadata {
         let uniqueCoordinates = Set(coordinates)
         if uniqueCoordinates.count > 1 { warnings.append("公开位置字段互相不一致，该素材放入“位置未知”。") }
         var seen = Set<String>()
+        let originEvidence = CameraOriginEvidence(
+            fingerprint: CameraFingerprint(make: cameraMake, model: cameraModel, hasCaptureParameters: hasCaptureParameters),
+            metadataAvailable: sawMetadataKey)
         return CameraCaptureEvidence(date: result, observedDays: observedDays,
             coordinate: uniqueCoordinates.count == 1 ? uniqueCoordinates.first : nil,
-            warnings: warnings.filter { seen.insert($0).inserted })
+            warnings: warnings.filter { seen.insert($0).inserted },
+            origin: originEvidence)
     }
 
     private static func decimal(_ value: Any?) -> Double? {
@@ -195,6 +227,22 @@ public enum PublicCameraCatalog {
         var issues: [DeviceScanIssue] = []
         var outside = 0
         var undated = 0
+        // Camera-origin verdicts use only public metadata from the assets in
+        // the requested date range. Out-of-range files cannot skew the result.
+        var originComponents: [(id: String, components: [CameraOriginClassifier.Component])] = []
+        for groupID in groups.keys.sorted() {
+            let group = groups[groupID]!.sorted { $0.id < $1.id }
+            let observedDays = group.reduce(into: Set<CaptureDay>()) { $0.formUnion($1.evidence.observedDays) }
+            guard observedDays.contains(where: { request.start <= $0 && $0 <= request.end }) else { continue }
+            let components = group.map {
+                CameraOriginClassifier.Component(kind: $0.kind, evidence: $0.evidence.origin)
+            }
+            originComponents.append((groupID, components))
+        }
+        let dominantDevice = CameraOriginClassifier.dominantDevice(in: originComponents.map(\.components))
+        let originByGroup = Dictionary(uniqueKeysWithValues: originComponents.map { entry in
+            (entry.id, CameraOriginClassifier.assess(components: entry.components, dominant: dominantDevice))
+        })
         for groupID in groups.keys.sorted() {
             let group = groups[groupID]!.sorted { $0.id < $1.id }
             let chosenDays = Set(group.compactMap { $0.evidence.date.day })
@@ -231,7 +279,8 @@ public enum PublicCameraCatalog {
             }
             if let problem {
                 assets.append(DeviceTravelAsset(id: groupID, name: primary.name, kind: primary.kind,
-                    captureDay: matchingDay, coordinate: nil, fileIDs: []))
+                    captureDay: matchingDay, coordinate: nil, fileIDs: [],
+                    origin: originByGroup[groupID] ?? .unclassified))
                 issues.append(DeviceScanIssue(id: "blocked:\(groupID)", name: primary.name, message: problem,
                     isBlocking: true, scope: .assets([groupID])))
                 continue
@@ -253,7 +302,8 @@ public enum PublicCameraCatalog {
                     message: "关联组件的位置不一致，整组放入“位置未知”。", scope: .assets([groupID])))
             }
             assets.append(DeviceTravelAsset(id: groupID, name: primary.name, kind: primary.kind, captureDay: day,
-                coordinate: coordinates.count == 1 ? coordinates.first : nil, fileIDs: fileIDs))
+                coordinate: coordinates.count == 1 ? coordinates.first : nil, fileIDs: fileIDs,
+                origin: originByGroup[groupID] ?? .unclassified))
         }
         if undated > 0 {
             issues.append(DeviceScanIssue(id: "metadata:undated", name: "日期未知",

@@ -1,6 +1,6 @@
 # 首发介绍与演示素材
 
-以下为 build 13 候选的发布文案和演示脚本。公开 USB 通道已完成小样本真机导入验证，尚未上传或重新提交；发布前仍须核对最终包、签名状态和实际支持范围，不扩大已有验收结论。仓库入口为 [GitHub](https://github.com/waton1990/travel-media-manager)，下载入口为 [Releases](https://github.com/waton1990/travel-media-manager/releases)。文案本身不代表已在任何社区发布。
+以下为 build 14 候选的发布文案和演示脚本。公开 USB 通道已完成小样本真机导入验证，build 14 新增按公开拍摄元数据给出的来源参考筛选（本机拍摄／待确认／已排除），该判定尚未完成真机验证，也尚未上传或重新提交；发布前仍须核对最终包、签名状态和实际支持范围，不扩大已有验收结论。仓库入口为 [GitHub](https://github.com/waton1990/travel-media-manager)，下载入口为 [Releases](https://github.com/waton1990/travel-media-manager/releases)。文案本身不代表已在任何社区发布。
 
 ## GitHub 简介
 

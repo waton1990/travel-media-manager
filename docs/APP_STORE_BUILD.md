@@ -1,8 +1,18 @@
 # 商店沙盒候选构建
 
+## 2026-12-21：公开元数据来源筛选 build14
+
+当前构建配置为 **0.3.3 / build14，macOS 14.0 或更新版本**。build14 在 build13 的 ImageCaptureCore 公开通道上，新增仅依据公开拍摄元数据的“本机拍摄／待确认／已排除”来源参考筛选：读取系统已返回的 EXIF／QuickTime 相机厂牌、型号、镜头与曝光参数，在所选日期范围内以占多数的相机型号作为本机基准；相机型号不同、或照片缺少相机拍摄信息（通常为保存、下载或截屏）的素材默认列入“已排除”折叠区；信息不足或视频缺少相机信息时列入“待确认”。判定仅为可撤销建议，不阻止手动勾选。
+
+该功能不读取手机内部数据库，不新增沙盒权限、描述文件项、网络请求或第三方组件，仍使用原有权限清单与离线测试框架。城市和“位置未知”分组显示各档数量，并提供“选择本机拍摄”一键勾选；已排除素材展开后仍可逐个核对勾选。
+
+2026-12-21 本地离线检查通过 283 项：139 项核心测试（新增 4 项来源判定用例）、82 项 AppModel 检查（新增 5 项一键选择用例）、25 项地点解析、37 项商店打包检查；`check-public-release.py --tracked` 通过。build14 尚未重建签名的商店候选包，尚未做真机验证，尚未上传或提交审核。
+
+下方“2026-11-17：原生 USB 候选 build13”及其验收记录为 build13 的历史结果；build14 的界面、来源判定与打包结论须单独验收，不能直接沿用。
+
 ## 2026-11-17：原生 USB 候选 build13
 
-当前构建配置为 **0.3.2 / build13，macOS 14.0 或更新版本**。USB 导入改用系统公开的 ImageCaptureCore 接口，直接编译进 Swift 主程序。构建脚本不生成、复制或签名 Python USB helper，不打包 Python 运行库、PyInstaller 归档或旧 USB 依赖，也不声明 SBPL 临时例外。自动判断“由我拍摄”不属于这个候选的功能。
+当前构建配置为 **0.3.2 / build13，macOS 14.0 或更新版本**。USB 导入改用系统公开的 ImageCaptureCore 接口，直接编译进 Swift 主程序。构建脚本不生成、复制或签名 Python USB helper，不打包 Python 运行库、PyInstaller 归档或旧 USB 依赖，也不声明 SBPL 临时例外。该候选不包含自动“由我拍摄”分类（build14 增补的公开元数据来源参考筛选见上节，同样不读取内部索引）。
 
 本地沙盒候选已构建，并通过 Developer ID 签名与原生包结构检查；2026-11-17 完成下述新通道的小样本真机验收。独立商店提交包仍在准备，最终包审计未完成，尚未上传或重新提交 build13。旧版本的签名、上传与审核记录不计作新包验证结果。
 
@@ -73,7 +83,7 @@ python3 scripts/package-store-distribution.py \
 ```sh
 python3 scripts/package-store-distribution.py \
   "outputs/app-store/旅行素材管家.app" \
-  --output "outputs/store-distribution/0.3.2-build13" \
+  --output "outputs/store-distribution/0.3.3-build14" \
   --app-identity "应用分发证书 SHA-1" \
   --installer-identity "安装包分发证书 SHA-1" \
   --team-id "团队 ID"

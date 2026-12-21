@@ -6,7 +6,7 @@ Copy the media from one trip into one folder, using trip dates and user-confirme
 
 ## Current development status
 
-**0.3.2 build 13 is a Mac App Store candidate requiring macOS 14 or later.** The iPhone path now uses Apple's public USB media APIs. Small-sample complete Live Photo and still-only imports have passed on one device setup. The final store-distribution package remains pending audit; build 13 has not been uploaded, resubmitted or approved.
+**0.3.3 build 14 is a Mac App Store candidate requiring macOS 14 or later.** The iPhone path uses Apple's public USB media APIs, and build 14 adds a public-metadata origin hint (“captured here / needs review / excluded”) based on camera make, model and capture parameters. Small-sample complete Live Photo and still-only imports passed on one device setup with the build 13 code; the build 14 origin filter has not yet been verified on a device. The final store-distribution package remains pending audit; neither build has been uploaded, resubmitted or approved.
 
 Build 12 was submitted on October 28, 2026 and rejected on November 16 because its temporary USB sandbox exception was not granted. Build 13 removes that path. Earlier device tests do not validate the replacement implementation.
 
@@ -17,7 +17,8 @@ The existing 0.3.1 build 10 Apple Silicon community preview uses the previous US
 - Enter a trip name, inclusive date range and, for iPhone import, the travel time zone. Select the source and destination through the system file picker.
 - For iPhone, connect by USB, unlock and trust the Mac. Keep it unlocked and connected from scanning through selection and completed import. A disconnection or catalog change invalidates the plan and requires a new scan.
 - Scanning checks dates in the accessible media catalog, including metadata outside the selected range. Large libraries may take time.
-- Results may include saved or received media. The app does not infer who captured them. Expand place groups, review filenames, dates and types, and choose items individually or select a whole city. Nothing is selected by default. The list has no thumbnails; check uncertain items on the phone before choosing them.
+- The app suggests an origin from public camera metadata only (EXIF/QuickTime make, model, lens and exposure tags): assets matching the dominant camera model in the date range are marked “captured here”; photos without camera capture tags (typically saved, downloaded or screenshots) or from a clearly different device are “excluded”; insufficient evidence stays “needs review”. This is not Apple's official “Taken by Me” classification and never blocks manual selection. Saved originals can still look like camera captures, so review edge cases yourself.
+- Expand place groups to review filenames, dates, types and origin hints. Pick items individually, use “Select captured here” for one click, or select a whole city. Excluded items are collapsed and remain selectable. Nothing is selected by default. The list has no thumbnails; check uncertain items on the phone before choosing them.
 - GPS coordinates are resolved through Apple's geocoding service. Missing coordinates or failed lookups remain under “Unknown location”. Media content is not sent for geocoding.
 - Live Photos are selected as whole assets. Complete mode saves the still and companion video; still-only mode omits the companion. Independent videos remain eligible. Unsupported or incomplete associations are reported.
 - The app does not transcode exported files. The sampled exports matched an existing local original-format baseline byte for byte, and Apple Photos APIs loaded the complete Live Photo. This does not establish equivalence for every internal resource or device.

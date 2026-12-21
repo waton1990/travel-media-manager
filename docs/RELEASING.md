@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前版本为 **0.3.2 build 13**、最低 macOS 14，iPhone 导入使用 Apple 公开的 ImageCaptureCore 接口；主应用仅依赖 Swift 与 Apple 系统框架（见 [依赖说明](DEPENDENCIES.md)）。商店签名、权限与包验证以 [APP_STORE_BUILD.md](APP_STORE_BUILD.md) 为准，待提交文案见 [APP_STORE_LISTING.md](APP_STORE_LISTING.md)。
+当前版本为 **0.3.3 build 14**、最低 macOS 14，iPhone 导入使用 Apple 公开的 ImageCaptureCore 接口，并按公开 EXIF／QuickTime 元数据在本机给出“本机拍摄／待确认／已排除”的来源参考判定（不读取内部数据库、不新增权限、不联网上传）；主应用仅依赖 Swift 与 Apple 系统框架（见 [依赖说明](DEPENDENCIES.md)）。商店签名、权限与包验证以 [APP_STORE_BUILD.md](APP_STORE_BUILD.md) 为准，待提交文案见 [APP_STORE_LISTING.md](APP_STORE_LISTING.md)。
 
 发布前运行核心、AppModel、地点解析与打包的离线检查，检查公开源码范围，再构建并审计最终签名包。离线测试不能替代真机验收：至少验证日期边界、GPS／未知位置、逐项选择、原格式文件、完整实况／仅静态、独立视频，以及断连、目录变化与取消。未完成的项目必须明确记录，不得沿用旧版本的真机结论。
 
@@ -87,8 +87,8 @@ python3 scripts/package-store-distribution.py \
 确认工作区干净、构建对应当前提交且 CI 已通过，再创建新标签。**旧标签和已发布附件不重写；修正已发布版本时使用新版本与新标签。** 以下以目标版本 / 构建号为例：
 
 ```sh
-release_version=0.3.2
-release_build=13
+release_version=0.3.3
+release_build=14
 release_tag="v${release_version}"
 git tag -a "$release_tag" -m "$release_tag"
 git push origin "$release_tag"

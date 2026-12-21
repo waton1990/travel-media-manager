@@ -36,11 +36,15 @@ public struct DeviceTravelAsset: Identifiable, Sendable {
     public let fileIDs: [String]
     /// City label validated against the phone's location record; otherwise nil.
     public let localPlaceName: String?
+    /// Display-only public-metadata origin suggestion; never blocks selection.
+    public let origin: CameraOriginAssessment
 
-    public init(id: String, name: String, kind: MediaKind, captureDay: CaptureDay, coordinate: GeoCoordinate?, fileIDs: [String], localPlaceName: String? = nil) {
+    public init(id: String, name: String, kind: MediaKind, captureDay: CaptureDay, coordinate: GeoCoordinate?, fileIDs: [String], localPlaceName: String? = nil,
+                origin: CameraOriginAssessment = .unclassified) {
         self.id = id; self.name = name; self.kind = kind
         self.captureDay = captureDay; self.coordinate = coordinate; self.fileIDs = fileIDs
         self.localPlaceName = localPlaceName
+        self.origin = origin
     }
 }
 
