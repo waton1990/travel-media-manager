@@ -207,7 +207,7 @@ struct ArchiveEngineTests {
             #expect((error.completedFiles) == (1))
             #expect((error.targetURL) == (f.request.targetURL))
         }
-        #expect((try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path)) == (["first.MP4"]))
+        #expect((try resumeVisibleNames(in: f.request.targetURL)) == (["first.MP4"]))
         #expect((try FileSnapshot.read(second.url)) == (second.snapshot))
     }
 
@@ -222,7 +222,7 @@ struct ArchiveEngineTests {
             }
         }
         #expect((error.completedFiles) == (0))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func testDestinationAppearingDuringCopyIsNotOverwritten() async throws {
@@ -235,7 +235,7 @@ struct ArchiveEngineTests {
         }
         #expect((error.completedFiles) == (0))
         #expect((try Data(contentsOf: finalURL)) == (sentinel))
-        #expect((try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path)) == (["clip.MP4"]))
+        #expect((try resumeVisibleNames(in: f.request.targetURL)) == (["clip.MP4"]))
     }
 }
 

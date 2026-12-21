@@ -1,8 +1,18 @@
 # 商店沙盒候选构建
 
-## 2026-12-21：公开元数据来源筛选 build14
+## 2026-12-21：断点续传、格式扩展与离线城市库 build15
 
-当前构建配置为 **0.3.3 / build14，macOS 14.0 或更新版本**。build14 在 build13 的 ImageCaptureCore 公开通道上，新增仅依据公开拍摄元数据的“本机拍摄／待确认／已排除”来源参考筛选：读取系统已返回的 EXIF／QuickTime 相机厂牌、型号、镜头与曝光参数，在所选日期范围内以占多数的相机型号作为本机基准；相机型号不同、或照片缺少相机拍摄信息（通常为保存、下载或截屏）的素材默认列入“已排除”折叠区；信息不足或视频缺少相机信息时列入“待确认”。判定仅为可撤销建议，不阻止手动勾选。
+当前构建配置为 **0.3.4 / build15，macOS 14.0 或更新版本**。在 build14 的公开 USB 通道与来源参考筛选基础上，build15 新增：文件夹与 iPhone 归档的断点续传（旅行目录内隐藏断点记录与分片，重扫后同选择可继续，可放弃断点）、常见相机 RAW／运动相机视频扩展名、随应用资源打包的离线城市库（GeoNames cities15000，34,301 城；默认本机匹配不联网，iPhone 来源可选联网补查）。
+
+这些改动不新增沙盒权限、不恢复旧 USB helper 或内部照片数据库访问、不打包第三方可执行库。离线城市文本数据随应用资源打包，校验清单已加入 `Contents/Resources/offline-cities.txt`；`com.apple.security.network.client` 仅用于用户手动开启的联网补查。
+
+2026-12-21 本地离线检查通过 299 项：151 项核心测试（新增断点续传、格式清单、离线城市索引等 12 项）、82 项 AppModel 检查、29 项地点解析（新增 4 项离线优先与联网开关检查）、37 项商店打包检查；`check-public-release.py --tracked` 通过。build15 尚未重建签名的商店候选包或提交包，尚未完成断点续传、RAW 元数据、离线城市匹配的真机验证，尚未上传或提交审核。
+
+下方 build14／build13 记录为对应版本的历史结果；build15 的新行为与打包结论须单独验收，不能沿用。
+
+## 2026-12-21：公开元数据来源筛选 build14（历史）
+
+build14 的构建配置为 **0.3.3 / build14，macOS 14.0 或更新版本**。build14 在 build13 的 ImageCaptureCore 公开通道上，新增仅依据公开拍摄元数据的“本机拍摄／待确认／已排除”来源参考筛选：读取系统已返回的 EXIF／QuickTime 相机厂牌、型号、镜头与曝光参数，在所选日期范围内以占多数的相机型号作为本机基准；相机型号不同、或照片缺少相机拍摄信息（通常为保存、下载或截屏）的素材默认列入“已排除”折叠区；信息不足或视频缺少相机信息时列入“待确认”。判定仅为可撤销建议，不阻止手动勾选。
 
 该功能不读取手机内部数据库，不新增沙盒权限、描述文件项、网络请求或第三方组件，仍使用原有权限清单与离线测试框架。城市和“位置未知”分组显示各档数量，并提供“选择本机拍摄”一键勾选；已排除素材展开后仍可逐个核对勾选。
 
@@ -32,13 +42,13 @@ python3 -m unittest discover -s Tests/StorePackagingTests -v
 
 ## 包结构与权限
 
-主应用保留 `io.github.waton1990.travel-media-manager` bundle ID。包内只有 `Contents/MacOS/TravelMediaManager` 一个 Mach-O。ImageCaptureCore 等系统框架由 macOS 提供，不复制进应用。资源包括图标、隐私清单、实际权限记录以及当前版本的 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；不复制任何旧 Python 通知树。
+主应用保留 `io.github.waton1990.travel-media-manager` bundle ID。包内只有 `Contents/MacOS/TravelMediaManager` 一个 Mach-O。ImageCaptureCore 等系统框架由 macOS 提供，不复制进应用。资源包括图标、隐私清单、实际权限记录、当前离线城市数据文件 `offline-cities.txt`，以及当前版本的 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；不复制任何旧 Python 通知树。
 
 主程序声明以下公开权限，全部为 `true`：
 
 - `com.apple.security.app-sandbox`：App Sandbox。
 - `com.apple.security.files.user-selected.read-write`：访问用户通过系统选择器选择的素材和归档目录。
-- `com.apple.security.network.client`：现有 Apple 地理编码查询。
+- `com.apple.security.network.client`：可选的 Apple 地理编码补查（默认关闭，仅在用户开启且离线城市库未命中时使用）。
 - `com.apple.security.device.usb`：沙盒内使用公开 USB 设备接口。
 - `com.apple.security.personal-information.photos-library`：ImageCaptureCore 照片导入所需的 hardened runtime 资源权限。
 
@@ -83,7 +93,7 @@ python3 scripts/package-store-distribution.py \
 ```sh
 python3 scripts/package-store-distribution.py \
   "outputs/app-store/旅行素材管家.app" \
-  --output "outputs/store-distribution/0.3.3-build14" \
+  --output "outputs/store-distribution/0.3.4-build15" \
   --app-identity "应用分发证书 SHA-1" \
   --installer-identity "安装包分发证书 SHA-1" \
   --team-id "团队 ID"

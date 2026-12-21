@@ -128,6 +128,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var selectedGroupIDs = Set<String>()
     @Published private(set) var selectedUnknownAssetIDs = Set<String>()
     @Published private(set) var excludedKnownAssetIDs = Set<String>()
+    @Published private(set) var resumeStatus: ArchiveResumeStatus?
+    @Published private(set) var keptResume = false
 
     private var plan: ArchivePlan?
     private var fullDeviceReport: DeviceScanReport?
@@ -438,6 +440,27 @@ final class AppModel: ObservableObject {
         if !NSWorkspace.shared.open(url) { errorMessage = "无法打开结果文件夹，请检查保存设备是否仍连接。" }
     }
 
+    /// Discards only the retained journal and unfinished temp files. Files
+    /// already verified and placed in the travel folder are kept.
+    func discardResume() {
+        guard !isBusy else { return }
+        do {
+            switch plan {
+            case .folder(let report):
+                try ArchiveEngine.discardResume(for: report.request)
+            case .iphone(let report):
+                try DeviceArchiveEngine.discardResume(for: report)
+            case .none:
+                return
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        invalidatePreview()
+        errorMessage = "已放弃断点，未完成的临时文件已清理；已校验完成的文件仍保留在旅行文件夹。请重新扫描。"
+    }
+
     func confirmCloseWhileBusy() {
         guard isBusy else { return }
         let alert = NSAlert()
@@ -538,11 +561,13 @@ final class AppModel: ObservableObject {
             preview = ArchivePreview(device: selectedReport, assets: selectedAssets)
             try DeviceArchiveEngine.validateDestination(for: selectedReport.request, requiredBytes: selectedReport.totalBytes)
             destinationValidated = true
+            resumeStatus = DeviceArchiveEngine.resumeStatus(for: selectedReport)
         } catch {
             errorMessage = error.localizedDescription
             // Never leave an earlier selection eligible for import after a
             // filtering or destination validation failure.
             plan = nil
+            resumeStatus = nil
         }
     }
 
@@ -555,6 +580,8 @@ final class AppModel: ObservableObject {
         completedFiles = 0
         isCancelling = false
         interruptedReason = nil
+        resumeStatus = nil
+        keptResume = false
     }
 
     private func finishScan(_ plan: ArchivePlan, destinationError: String?, id: UUID) {
@@ -573,6 +600,7 @@ final class AppModel: ObservableObject {
             preview = ArchivePreview(folder: report)
             destinationValidated = destinationError == nil
             errorMessage = destinationError
+            resumeStatus = destinationError == nil ? ArchiveEngine.resumeStatus(for: report) : nil
         case .iphone(let report):
             fullDeviceReport = report
             locationGroups = phone.locationGroups
@@ -600,7 +628,9 @@ final class AppModel: ObservableObject {
         if let failure = error as? ArchiveFailure {
             completedFiles = failure.completedFiles
             partialTargetURL = failure.targetURL
+            if !wasScanning { keptResume = true }
         }
+        resumeStatus = nil
         errorMessage = interruptedReason ?? (cancelled
             ? (wasScanning ? "扫描已取消，尚未创建旅行文件夹。" : "归档已取消。已复制并校验 \(completedFiles) 个文件；其余素材尚未归档。")
             : error.localizedDescription)

@@ -167,12 +167,12 @@ struct DeviceImportTests {
         let short = FakeDeviceReader(["a": Data([1, 2, 3])])
         let error = try await expectFailure(report, provider: short)
         #expect(error.completedFiles == 0 && error.message.contains("不完整"))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
         let other = try Fixture()
         let oversize = FakeDeviceReader(["a": Data(repeating: 4, count: 20)], returnOversize: true)
         let otherError = try await expectFailure(plan(other, [item("a", "a.JPG", size: 5)]), provider: oversize)
         #expect(otherError.completedFiles == 0 && otherError.message.contains("大小发生变化"))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: other.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: other.request.targetURL).isEmpty)
     }
 
     @Test func disconnectedSessionBeforeStartCreatesNothing() async throws {
@@ -191,7 +191,7 @@ struct DeviceImportTests {
         let provider = FakeDeviceReader(["a": Data(repeating: 4, count: 5)], invalidateAfterRead: true)
         let error = try await expectFailure(report, provider: provider)
         #expect(error.completedFiles == 0 && error.message.contains("原件变化"))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func readFailureRemovesAllCopiedButUnverifiedFiles() async throws {
@@ -200,7 +200,7 @@ struct DeviceImportTests {
         let provider = FakeDeviceReader(["a": Data(repeating: 4, count: 5), "b": Data(repeating: 5, count: 5)], failID: "b")
         let error = try await expectFailure(report, provider: provider)
         #expect(error.completedFiles == 0 && error.targetURL == f.request.targetURL)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func cancellationDuringCopyCleansAllUnverifiedFiles() async throws {
@@ -210,7 +210,7 @@ struct DeviceImportTests {
         let task = Task.detached { try await expectFailure(report, provider: provider) }
         let error = try await task.value
         #expect(error.completedFiles == 0 && error.message.contains("取消"))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func existingTargetIsNeverReadIntoOrOverwritten() async throws {

@@ -25,6 +25,7 @@ cp "$travel_binary_dir/TravelMediaManager" "$travel_app/Contents/MacOS/TravelMed
 cp "$travel_project_dir/packaging/Info.plist" "$travel_app/Contents/Info.plist"
 cp "$travel_project_dir/packaging/PrivacyInfo.xcprivacy" "$travel_app/Contents/Resources/PrivacyInfo.xcprivacy"
 cp "$travel_app_entitlements" "$travel_app/Contents/Resources/StoreBuildEntitlements.plist"
+cp "$travel_project_dir/Sources/TravelArchiveCore/Resources/offline-cities.txt" "$travel_app/Contents/Resources/offline-cities.txt"
 if [[ -f "$travel_project_dir/packaging/AppIcon.icns" ]]; then
   cp "$travel_project_dir/packaging/AppIcon.icns" "$travel_app/Contents/Resources/AppIcon.icns"
 fi

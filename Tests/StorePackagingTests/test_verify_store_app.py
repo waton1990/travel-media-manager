@@ -25,8 +25,8 @@ class StorePackagingTests(NativeBundleTestCase):
         self.assertEqual(self.run_verification(), 1)
 
     def test_candidate_metadata(self):
-        self.assertEqual(self.info["CFBundleShortVersionString"], "0.3.3")
-        self.assertEqual(self.info["CFBundleVersion"], "14")
+        self.assertEqual(self.info["CFBundleShortVersionString"], "0.3.4")
+        self.assertEqual(self.info["CFBundleVersion"], "15")
         self.assertEqual(self.info["LSMinimumSystemVersion"], "14.0")
         self.assertEqual(set(self.expected), {
             "com.apple.security.app-sandbox",

@@ -185,7 +185,7 @@ public struct PublicCameraPlan: Sendable {
 
 public enum PublicCameraCatalog {
     public static func kind(filename: String) -> MediaKind? {
-        let kind = DeviceMediaPlanner.extensions[(filename as NSString).pathExtension.lowercased()]
+        let kind = MediaFormats.kind(forFilename: filename)
         return kind == .photo || kind == .video ? kind : nil
     }
 

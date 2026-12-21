@@ -141,10 +141,16 @@ struct ArchiveView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("城市通过照片坐标向 Apple 查询，缺少坐标或无法解析时列为“位置未知”。照片和视频通过数据线复制；应用不主动从 iCloud 下载。")
+            Text("城市优先用内置离线城市库按坐标匹配，不联网；离线库未命中时默认列为“位置未知”。照片和视频通过数据线复制；应用不主动从 iCloud 下载。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle("离线城市库未匹配时联网查询（会向 Apple 发送坐标）", isOn: Binding(
+                get: { phone.allowsNetworkGeocoding },
+                set: { phone.allowsNetworkGeocoding = $0 }
+            ))
+            .font(.system(size: 11))
+            .toggleStyle(.checkbox)
             Text("按开始导入时确认的日期、地点和文件清单归档。先复制全部素材，再统一校验，通过后才显示完成。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -436,6 +442,12 @@ struct ArchiveView: View {
                 mediaRow(.photo, symbol: "photo")
                 mediaRow(.audio, symbol: "music.note")
             }
+            if let resume = model.resumeStatus {
+                Label("可继续上次未完成的归档：已完成 \(resume.completedFiles) / \(resume.totalFiles) 个文件，已保留 \(Self.byteCount(resume.retainedBytes)) 临时数据。", systemImage: "arrow.clockwise.circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             previewNote
             if model.isBusy { progressView }
             if model.phase == .succeeded, let result = model.result {
@@ -455,6 +467,12 @@ struct ArchiveView: View {
                         Text("已复制并校验 \(model.completedFiles) 个文件；此次归档尚未完成。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
+                    }
+                    if model.keptResume {
+                        Text("未完成的临时数据与断点已保留。重新扫描并保持相同选择后点击“继续归档”，会从断点接着完成。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let url = model.partialTargetURL {
                         Text(url.path)
@@ -521,6 +539,9 @@ struct ArchiveView: View {
             return "请先展开城市或“位置未知”，核对并选择素材。"
         }
         if preview.issues.contains(where: \.isBlocking) { return "存在文件冲突、配套文件或读取问题。请处理下方提示后重新扫描。" }
+        if let resume = model.resumeStatus, resume.hasProgress {
+            return "检测到上次未完成的归档：已完成校验 \(resume.completedFiles) / \(resume.totalFiles) 个文件，已保留 \(Self.byteCount(resume.retainedBytes)) 临时数据。继续归档会从断点恢复，已完成部分不会重复复制。"
+        }
         if preview.fileCount == 0 { return "当前选择没有可归档的素材，不会创建空文件夹。" }
         let excluded = preview.issues.isEmpty ? "" : "部分文件有提示，详见下方。只归档上方统计的已匹配素材。"
         let deviceNote = preview.isDevice ? "所选素材放在同一个旅行文件夹。请保持 iPhone 解锁连接；断线后需重新扫描。" : ""
@@ -627,9 +648,12 @@ struct ArchiveView: View {
                 if model.resultURL != nil {
                     Button("在 Finder 中打开") { model.openResult() }
                 }
+                if model.resumeStatus != nil, model.phase == .ready {
+                    Button("放弃断点") { model.discardResume() }
+                }
                 Button(model.preview == nil ? "扫描素材" : "重新扫描") { model.scan() }
                     .disabled(!model.canScan)
-                Button("开始归档") { model.archive() }
+                Button(model.resumeStatus != nil ? "继续归档" : "开始归档") { model.archive() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.canArchive)
             }

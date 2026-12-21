@@ -79,7 +79,7 @@ struct TwoPhaseDeviceImportTests {
             #expect(failure.completedFiles == 0 && failure.message.contains("原件已变化"))
         }
         #expect(journal.snapshot().validationReadCounts == [0, 3])
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func localHashDetectsChangedBytesEvenWhenIdentitySizeAndTimeMatch() async throws {
@@ -91,8 +91,7 @@ struct TwoPhaseDeviceImportTests {
                 return Data(repeating: 1, count: 5)
             }, validate: {
                 guard journal.validate() == 2 else { return }
-                let urls = try FileManager.default.contentsOfDirectory(at: f.request.targetURL, includingPropertiesForKeys: nil)
-                let staged = try #require(urls.only)
+                let staged = try #require(try resumeTempFiles(in: f.request.targetURL).only)
                 let before = try FileSnapshot.read(staged)
                 let fd = open(staged.path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)
                 guard fd >= 0 else { throw ArchiveError.invalid("Cannot open synthetic staged file") }
@@ -109,7 +108,7 @@ struct TwoPhaseDeviceImportTests {
         } catch let failure as ArchiveFailure {
             #expect(failure.completedFiles == 0 && failure.message.contains("校验失败"))
         }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func reopeningCopiedFileRejectsSymlinkAndPreservesForeignTarget() async throws {
@@ -122,7 +121,7 @@ struct TwoPhaseDeviceImportTests {
                 return Data(repeating: 1, count: 5)
             }, validate: {
                 guard journal.validate() == 2 else { return }
-                let staged = try #require(try FileManager.default.contentsOfDirectory(at: f.request.targetURL, includingPropertiesForKeys: nil).only)
+                let staged = try #require(try resumeTempFiles(in: f.request.targetURL).only)
                 try FileManager.default.removeItem(at: staged)
                 try FileManager.default.createSymbolicLink(at: staged, withDestinationURL: foreign)
             })
@@ -131,8 +130,10 @@ struct TwoPhaseDeviceImportTests {
         #expect(try Data(contentsOf: foreign) == Data([9, 8, 7, 6, 5]))
         #expect(!FileManager.default.fileExists(atPath: f.request.targetURL.appendingPathComponent("a.JPG").path))
         let remaining = try FileManager.default.contentsOfDirectory(at: f.request.targetURL, includingPropertiesForKeys: [.isSymbolicLinkKey])
+            .filter { $0.lastPathComponent.hasPrefix(".travelarchive-") && $0.lastPathComponent.contains(".partial") }
         #expect(remaining.count == 1)
         #expect(try remaining[0].resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true)
+        #expect(!FileManager.default.fileExists(atPath: f.request.targetURL.appendingPathComponent("a.JPG").path))
     }
 
     @Test func replacingDestinationBetweenCopyAndVerificationPreservesForeignDirectory() async throws {
@@ -152,7 +153,7 @@ struct TwoPhaseDeviceImportTests {
         } catch let failure as ArchiveFailure { #expect(failure.completedFiles == 0) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path) == ["sentinel"])
         #expect(try Data(contentsOf: f.request.targetURL.appendingPathComponent("sentinel")) == Data([7]))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: moved.path).isEmpty)
+        #expect(try resumeVisibleNames(in: moved).isEmpty)
     }
 
     @Test func cancellationDuringVerificationPreservesOnlyAlreadyVerifiedGroups() async throws {
@@ -173,7 +174,7 @@ struct TwoPhaseDeviceImportTests {
         do { _ = try await task.value; Issue.record("Cancellation must stop the remaining verification") }
         catch let failure as ArchiveFailure { #expect(failure.completedFiles == 1 && failure.message.contains("取消")) }
         #expect(journal.snapshot().readIDs == Set(files.map(\.id)))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path) == ["a.JPG"])
+        #expect(try resumeVisibleNames(in: f.request.targetURL) == ["a.JPG"])
     }
 
     @Test func largeBatchDoesNotKeepOneOpenDescriptorPerCopiedFile() async throws {

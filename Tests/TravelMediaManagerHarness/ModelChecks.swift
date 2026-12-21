@@ -190,8 +190,10 @@ struct ModelChecks {
             if cancelAfterCopy {
                 try expect(transfer.phase == .cancelled && transfer.completedFiles == 0 && transfer.result == nil,
                            "cancellation after transfer does not report unchecked data as successful")
-                try expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty,
-                           "cancelled unchecked temporary bytes are cleaned")
+                let visible = try FileManager.default.contentsOfDirectory(atPath: target.path).filter { !$0.hasPrefix(".travelarchive-") }
+                let hidden = try FileManager.default.contentsOfDirectory(atPath: target.path).filter { $0.hasPrefix(".travelarchive-") }
+                try expect(visible.isEmpty && hidden.contains(where: { $0.hasSuffix(".json") }) && hidden.contains(where: { $0.contains(".partial") }),
+                           "cancelled unchecked bytes stay behind original filenames and keep a resumable journal")
             } else {
                 try expect(transfer.phase == .succeeded && transfer.completedFiles == 1 && transfer.result?.fileCount == 1,
                            "completed result appears only after local verification")

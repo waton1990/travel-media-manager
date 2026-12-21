@@ -24,6 +24,7 @@ class NativeBundleTestCase(unittest.TestCase):
         self.write_info()
         (self.resources / "PrivacyInfo.xcprivacy").write_bytes((ROOT / "packaging/PrivacyInfo.xcprivacy").read_bytes())
         (self.resources / "AppIcon.icns").write_bytes(b"fixture icon")
+        (self.resources / "offline-cities.txt").write_bytes(b"fixture offline city index\n")
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             (licenses / name).write_text("fixture notice\n")
         self.expected = plistlib.loads((ROOT / "packaging/store-app.entitlements").read_bytes())

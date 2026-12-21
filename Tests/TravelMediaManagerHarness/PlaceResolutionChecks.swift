@@ -49,6 +49,9 @@ struct PlaceResolutionChecks {
         try await cancellationFromLookup()
         try await cancellationFromPause()
         try await cancelledLookupDoesNotPopulateCache()
+        try await offlineCityAvoidsNetworkEvenWhenAllowed()
+        try await offlineMissAllowsOptionalNetworkFallback()
+        try await offlinePrecedenceOverCachedNetwork()
         print("PASS: \(passedChecks) production place-resolution checks; synthetic lookup/delay only, no USB/network/media access.")
     }
 
@@ -263,6 +266,42 @@ struct PlaceResolutionChecks {
         let next = try await resolver.resolve(assets: [asset("next")], progress: { _ in })
         try expect(calls == 2 && next.networkRequestCount == 1 && next.cacheCount == 0 && next.names["next"] == "重新查询的城市",
                    "a response arriving after cancellation cannot populate the successful-result cache")
+    }
+
+
+    @MainActor
+    private static func offlineCityAvoidsNetworkEvenWhenAllowed() async throws {
+        var networkCalls = 0, pauses = 0
+        let resolver = PlaceNameResolver(lookup: { _ in networkCalls += 1; return "联网城市" }, pause: { pauses += 1 },
+                                         offlineLookup: { coordinate in coordinate == first ? "离线城市甲" : nil })
+        let result = try await resolver.resolve(assets: [asset("hit"), asset("miss", coordinate: second)],
+                                                progress: { _ in }, allowsNetwork: false)
+        try expect(result.names == ["hit": "离线城市甲"] && result.offlineCount == 1 && result.networkRequestCount == 0 && result.unresolvedCount == 1,
+                   "offline city match resolves without network; offline miss stays unknown when network is disabled")
+        try expect(networkCalls == 0 && pauses == 0,
+                   "no network lookup or delay when offline resolution is selected")
+    }
+
+    @MainActor
+    private static func offlineMissAllowsOptionalNetworkFallback() async throws {
+        var networkCalls: [GeoCoordinate] = []
+        let resolver = PlaceNameResolver(lookup: { coordinate in networkCalls.append(coordinate); return "联网补查" },
+                                         pause: {}, offlineLookup: { _ in nil })
+        let result = try await resolver.resolve(assets: [asset("miss")], progress: { _ in }, allowsNetwork: true)
+        try expect(result.names["miss"] == "联网补查" && result.offlineCount == 0 && result.networkRequestCount == 1 && networkCalls == [first],
+                   "offline miss falls back to network only when enabled")
+    }
+
+    @MainActor
+    private static func offlinePrecedenceOverCachedNetwork() async throws {
+        var useOffline = false
+        let resolver = PlaceNameResolver(lookup: { _ in "联网城市" }, pause: {},
+                                         offlineLookup: { _ in useOffline ? "离线城市" : nil })
+        _ = try await resolver.resolve(assets: [asset("seed")], progress: { _ in })
+        useOffline = true
+        let result = try await resolver.resolve(assets: [asset("replayed")], progress: { _ in })
+        try expect(result.names["replayed"] == "离线城市" && result.offlineCount == 1 && result.cacheCount == 0 && result.networkRequestCount == 0,
+                   "offline city index takes precedence over previously cached network names")
     }
 
     private static func checkError(_ message: String) -> NSError {

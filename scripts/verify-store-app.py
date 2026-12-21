@@ -31,6 +31,7 @@ REQUIRED_FILES = {
     "Contents/Info.plist", "Contents/MacOS/TravelMediaManager",
     "Contents/Resources/AppIcon.icns", "Contents/Resources/PrivacyInfo.xcprivacy",
     "Contents/Resources/StoreBuildEntitlements.plist",
+    "Contents/Resources/offline-cities.txt",
     "Contents/Resources/Licenses/LICENSE", "Contents/Resources/Licenses/NOTICE",
     "Contents/Resources/Licenses/THIRD_PARTY_NOTICES.md",
 }

@@ -5,14 +5,7 @@ import Darwin
 
 /// Reads names and metadata only. It never changes the selected source folder.
 public enum MediaScanner {
-    public static let supportedExtensions: Set<String> = Set(extensionKinds.keys)
-
-    private static let extensionKinds: [String: MediaKind] = [
-        "mp4": .video, "mov": .video, "m4v": .video,
-        "jpg": .photo, "jpeg": .photo, "heic": .photo, "dng": .photo,
-        "png": .photo, "tif": .photo, "tiff": .photo,
-        "aac": .audio, "m4a": .audio, "wav": .audio, "mp3": .audio, "aiff": .audio
-    ]
+    public static let supportedExtensions: Set<String> = MediaFormats.supportedExtensions
 
     public static func scan(
         request: ArchiveRequest,
@@ -60,7 +53,7 @@ public enum MediaScanner {
                 }
                 visited += 1
                 progress(ScanProgress(visitedFiles: visited, currentFile: url.lastPathComponent))
-                guard let kind = extensionKinds[url.pathExtension.lowercased()] else {
+                guard let kind = MediaFormats.kind(forFilename: url.lastPathComponent) else {
                     ignored += 1
                     continue
                 }

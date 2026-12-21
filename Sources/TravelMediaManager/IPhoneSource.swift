@@ -54,7 +54,10 @@ final class IPhoneSource: NSObject, ObservableObject {
     private var fileRecords: [String: CameraFileRecord] = [:]
     private var preparedIDs = Set<String>()
     private var preparedCheckIDs = Set<String>()
-    private let placeResolver = PlaceNameResolver()
+    /// Coordinates are matched locally by the bundled offline city index first.
+    /// Network geocoding is opt-in and only runs when the offline index misses.
+    @Published var allowsNetworkGeocoding = false
+    private let placeResolver = PlaceNameResolver(offlineLookup: { coordinate in OfflineCityIndex.lookup(coordinate) })
 
     func start() {
         guard !isDiscovering else { return }
@@ -207,7 +210,8 @@ final class IPhoneSource: NSObject, ObservableObject {
             let plan = try PublicCameraCatalog.plan(files: mapped, request: request, deviceID: token,
                 deviceName: selected.name ?? "iPhone")
             statusMessage = "公开日期检查完成，正在整理城市信息；请保持手机连接并解锁。"
-            let resolutionTask = Task { try await placeResolver.resolve(assets: plan.assets, progress: progress) }
+            let allowsNetwork = allowsNetworkGeocoding
+            let resolutionTask = Task { try await placeResolver.resolve(assets: plan.assets, progress: progress, allowsNetwork: allowsNetwork) }
             context.places = resolutionTask
             let resolution = try await withTaskCancellationHandler(operation: {
                 try await resolutionTask.value

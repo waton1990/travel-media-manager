@@ -28,7 +28,7 @@ python3 -m unittest discover -s Tests/StorePackagingTests -v
 
 | 目录 | 内容 |
 | --- | --- |
-| `Sources/TravelArchiveCore` | 日期、地点选择、路径保护、复制与校验 |
+| `Sources/TravelArchiveCore` | 日期、地点选择、路径保护、复制与校验、断点续传日志、格式清单、离线城市索引；`Resources/` 存放随应用打包的离线城市数据 |
 | `Sources/TravelMediaManager` | SwiftUI 界面、状态管理、USB 调用与城市查询 |
 | `Tests` | 核心、公开媒体映射、AppModel、地点解析与打包检查 |
 
