@@ -306,6 +306,56 @@ struct ResumeTests {
         #expect(try resumeHiddenNames(in: f.request.targetURL).isEmpty)
     }
 
+    @Test func corruptedStagedTempIsDiscardedAndRecopiedOnNextRun() async throws {
+        let f = try DeviceFixture()
+        let data: [String: Data] = [
+            "a.JPG": Data(repeating: 1, count: 5),
+            "b.MOV": Data(repeating: 2, count: 5),
+            "c.JPG": Data(repeating: 3, count: 5)
+        ]
+        let items = [deviceItem("a", "a.JPG", kind: .photo, size: 5),
+                     deviceItem("b", "b.MOV", kind: .video, size: 5),
+                     deviceItem("c", "c.JPG", kind: .photo, size: 5)]
+        let report = try DeviceMediaPlanner.scan(items: items, request: f.request, deviceID: "session-stage-cancel", deviceName: "测试 iPhone")
+        let task = Task.detached {
+            try await DeviceArchiveEngine.archive(report: report, read: { item, offset, count in
+                try Self.slice(data[item.name]!, offset: offset, count: count)
+            }, validate: {}, progress: { progress in
+                if progress.stage == .verifying, progress.completedFiles == 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            })
+        }
+        do { _ = try await task.value; Issue.record("expected cancellation") }
+        catch is ArchiveFailure {}
+        // Corrupt one remaining staged temporary file in place.
+        let damaged = try #require(try resumeTempFiles(in: f.request.targetURL).first)
+        let handle = try FileHandle(forWritingTo: damaged)
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data([0xEE]))
+        try handle.close()
+        do {
+            _ = try await DeviceArchiveEngine.archive(report: report, read: { item, offset, count in
+                try Self.slice(data[item.name]!, offset: offset, count: count)
+            }, validate: {})
+            Issue.record("corrupted staged temp should be rejected once")
+        } catch let failure as ArchiveFailure {
+            #expect(failure.message.contains("暂存分片校验失败"))
+        }
+        let retryReads = ReadLog()
+        let result = try await DeviceArchiveEngine.archive(report: report, read: { item, offset, count in
+            retryReads.append(item.name, offset, count)
+            return try Self.slice(data[item.name]!, offset: offset, count: count)
+        }, validate: {})
+        #expect(result.fileCount == 3)
+        let recopied = retryReads.snapshot()
+        #expect(recopied.count == 1 && recopied[0].offset == 0 && recopied[0].name != "a.JPG")
+        #expect(["b.MOV", "c.JPG"].contains(recopied[0].name))
+        for file in ["a.JPG", "b.MOV", "c.JPG"] {
+            #expect(try Data(contentsOf: f.request.targetURL.appendingPathComponent(file)) == data[file])
+        }
+    }
+
     @Test func corruptJournalBlocksResumeAndCanBeDiscarded() async throws {
         let f = try DeviceFixture()
         let items = [deviceItem("a", "a.JPG", kind: .photo, size: 5),

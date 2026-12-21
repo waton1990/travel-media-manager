@@ -201,6 +201,12 @@ public enum DeviceArchiveEngine {
                                          destinationFD: destinationFD, targetFD: targetFD,
                                          completedFiles: completedFiles, totalFiles: checked.files.count,
                                          completedWork: completedWork, totalWork: total * 2, progress: progress)
+                    } catch is StagedCorruption {
+                        close(fd)
+                        ResumeStore.removeOwnedTemp(name: tempName, device: device, inode: inode, in: targetFD)
+                        journal.entries[file.name] = nil
+                        try? ResumeStore.save(journal, in: targetFD)
+                        throw ArchiveError.invalid("暂存分片校验失败：\(file.name)，已丢弃该分片；请重新开始归档以重新复制。")
                     } catch {
                         close(fd)
                         throw error
@@ -280,6 +286,8 @@ public enum DeviceArchiveEngine {
         case missing
         case mismatch
     }
+
+    private struct StagedCorruption: Error {}
 
     private static func reconcile(_ files: [DeviceMediaItem], journal: inout ArchiveResumeJournal, targetFD: Int32) throws {
         let plan = Dictionary(uniqueKeysWithValues: files.map { ($0.name, $0) })
@@ -559,7 +567,7 @@ public enum DeviceArchiveEngine {
         }
         let copy = targetHash
         guard verified == file.size, ResumeStore.hex(copy.finalize()) == digest else {
-            throw ArchiveError.invalid("复制结果校验失败：\(file.name)，未将残缺文件计为成功。")
+            throw StagedCorruption()
         }
         try Task.checkCancellation()
         try confirmStaged([entry], request: request, destinationFD: destinationFD, targetFD: targetFD)
