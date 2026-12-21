@@ -9,7 +9,7 @@
 | 上一份提交 | 0.3.2 build 12 于 2026-10-28 15:24 中国时间提交；2026-11-16 因 Guideline 2.4.5(i) 拒绝。Apple 不授予访问 `/private/var/run/usbmuxd` 的临时 SBPL 例外。 |
 | build 13 迁移 | 移除旧 USB socket／内部照片数据库通道，改用 ImageCaptureCore 公开接口；最低 macOS 14。最终签名包仍需审计，不能沿用 build 12 包结论。 |
 | build 14 增补 | 新增仅依据公开拍摄元数据（EXIF／QuickTime 的相机厂牌、型号、镜头与曝光参数）在本机推断的“本机拍摄／待确认／已排除”来源参考筛选；不读取内部数据库，不新增权限、描述文件项或网络请求。判定可逐项覆盖，不阻止手动选择。尚未完成真机验证、最终包审计或提交。 |
-| build 15 增补 | 新增断点续传（旅行目录内隐藏断点记录与未完成分片，重扫同选择可继续或放弃断点）、常见相机 RAW／运动相机视频扩展名、内置离线城市库（GeoNames cities15000 + Unicode CLDR 国名，默认本机匹配不联网；iPhone 可选联网补查，默认关闭）。新增离线城市文本资源，不新增沙盒权限、不打包第三方可执行库。尚未重建商店包、尚未真机验证或提交。 |
+| build 15 增补 | 新增断点续传（旅行目录内隐藏断点记录与未完成分片，重扫同选择可继续或放弃断点）、常见相机 RAW／运动相机视频扩展名、内置全球离线城市库（GeoNames cities500 约 23.8 万个地点 + Unicode CLDR 国名，覆盖 246 个国家／地区；默认本机匹配不联网；iPhone 可选联网补查，默认关闭）。新增离线城市文本资源（约 8.7 MB），不新增沙盒权限、不打包第三方可执行库。尚未重建商店包、尚未真机验证或提交。 |
 | 产品边界 | 来源分级是参考建议而非 Apple 官方“由我拍摄”分类：缺少相机拍摄信息的照片（通常为保存、下载或截屏）或拍摄设备与主力机型不同的素材默认放入“已排除”折叠区，仍可展开手动勾选；信息不足时列入“待确认”。用户在城市及未知位置中确认最终选择。城市优先用内置离线城市库按坐标本机匹配，离线未命中默认列为未知；iPhone 来源可手动开启联网补查（发送未命中坐标给 Apple）。 |
 | 连接流程 | 从扫描到选择和归档保持同一公开会话；断连或目录变化要求重新扫描，取消可结束读取。 |
 | 真机验收 | 已在一套设备上完成日期筛选、“位置未知”逐项选择及完整实况 3 文件／仅静态 2 文件的小样本导出。新文件与既有本地基线逐字节一致，完整实况通过 Apple API 加载；真实 GPS 城市解析、日期极端边界和断连等仍未覆盖。 |
@@ -41,7 +41,7 @@
 
 连接 iPhone 后，通过数据线扫描可读取的照片与视频。按日期筛选，再展开城市或地区，根据文件名、日期、类型与来源提示逐项选择；也可一键“选择本机拍摄”或全选。来源提示由公开拍摄元数据（相机型号、镜头与曝光参数等）在本机推断为“本机拍摄”“待确认”或“已排除”，用于减少同时间段保存、下载或截屏素材的干扰；它不是 Apple 官方分类，判定仅供参考，已排除项目仍可展开核对并手动勾选。
 
-城市优先用内置离线城市库（GeoNames，34,000 多个城市）按拍摄坐标本机匹配，不联网；离线未命中默认列为“位置未知”，可由你逐项加入。iPhone 来源可手动开启“离线城市库未匹配时联网查询”，仅此时将未命中坐标交给 Apple 地理编码。列表没有缩略图，无法确认的项目请先在手机上查看。
+城市优先用内置全球离线城市库（GeoNames cities500，约 23.8 万个地点，覆盖 246 个国家／地区）按拍摄坐标本机匹配，不联网；离线未命中默认列为“位置未知”，可由你逐项加入。iPhone 来源可手动开启“离线城市库未匹配时联网查询”，仅此时将未命中坐标交给 Apple 地理编码。列表没有缩略图，无法确认的项目请先在手机上查看。
 
 实况照片默认保存静态照片与配套短视频，也可以只保存静态照片；独立视频照常导入。应用保留提供的文件格式，不转码。仅支持可以可靠识别的资源组合，读取或关联异常会显示提示。
 
@@ -69,7 +69,7 @@ Keep the iPhone unlocked and connected throughout scanning, selection and import
 
 Live Photos are selected as whole assets. Complete mode retains the still and companion video and verifies their pairing identifiers after copying; still-only mode omits the companion video. Independent videos remain eligible. The app requests original-format assets and does not transcode; this is not a claim that all system-exported files have been proven byte-identical to internal library originals. Unavailable files or associations that cannot be reliably established are reported instead of counted as successful imports.
 
-The app runs in App Sandbox, uses public USB media access, and writes results only in the folder selected by the user. It does not install a privileged service. GPS coordinates are first matched locally against a bundled offline city index derived from GeoNames cities15000 (CC BY 4.0) and Unicode CLDR territory names; this lookup makes no network request. An off-by-default switch on the iPhone source, “Query network when the offline city index misses”, lets the user opt in to sending unmatched coordinates to Apple's CLGeocoder for city names; media content is never sent for geocoding. Missing coordinates, offline misses without the switch, or failed lookups remain under Unknown Location. The offline labels are approximate (nearest city within 150 km; places under roughly 15,000 residents are absent). No new sandbox entitlement or third-party executable library was added; only a text data resource is bundled. There are no developer-operated media servers, analytics, advertising or tracking SDKs.
+The app runs in App Sandbox, uses public USB media access, and writes results only in the folder selected by the user. It does not install a privileged service. GPS coordinates are first matched locally against a bundled worldwide offline city index derived from GeoNames cities500 (about 238,000 places across 246 countries/territories; CC BY 4.0) and Unicode CLDR territory names; this lookup makes no network request. An off-by-default switch on the iPhone source, “Query network when the offline city index misses”, lets the user opt in to sending unmatched coordinates to Apple's CLGeocoder for city names; media content is never sent for geocoding. Missing coordinates, offline misses without the switch, or failed lookups remain under Unknown Location. The offline labels are approximate (nearest place within 150 km; populated places above roughly 500 residents or administrative seats are included; smaller villages are absent). No new sandbox entitlement or third-party executable library was added; only a text data resource is bundled. There are no developer-operated media servers, analytics, advertising or tracking SDKs.
 
 Real-device checks on November 17, 2026 used a local sandboxed build on macOS 27.2.1 with an iPhone 18 Pro Max running iOS 27.0.1. Date filtering and individual selection under Unknown Location completed with a responsive UI. A selected Live Photo and a standalone video produced three files in complete mode, and two files in still-only mode. Both outputs matched the corresponding historical local original-format baseline by direct byte comparison and SHA-256. Apple's PHLivePhoto API loaded the new pair as a complete, non-degraded Live Photo, and AVFoundation reported the videos playable. The still-only output contained the still and standalone video, without a Live Photo companion video.
 

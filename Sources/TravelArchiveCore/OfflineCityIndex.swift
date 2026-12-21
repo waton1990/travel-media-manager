@@ -1,7 +1,8 @@
 import Foundation
 import Darwin
 
-/// Bundled offline reverse-geocoding index built from GeoNames cities15000.
+/// Bundled offline reverse-geocoding index built from GeoNames cities500
+/// (worldwide populated places above 500 residents or administrative seats).
 /// Coordinates are matched locally: no network request and no coordinate leave
 /// the Mac. The nearest city within 150 km is returned; among cities no more
 /// than 10 km farther than the closest one, the most populous is preferred so

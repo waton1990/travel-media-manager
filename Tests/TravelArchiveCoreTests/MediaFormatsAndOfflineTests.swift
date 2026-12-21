@@ -40,7 +40,7 @@ struct MediaFormatsAndOfflineTests {
 
     @Test func offlineCityIndexMatchesKnownPlacesLocally() throws {
         #expect(OfflineCityIndex.isAvailable)
-        #expect(OfflineCityIndex.cityCount > 30_000)
+        #expect(OfflineCityIndex.cityCount > 230_000)
         let beijing = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: 39.9042, longitude: 116.4074)!))
         #expect(beijing == "中国 · 北京市 · 北京")
         let shanghai = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: 31.2304, longitude: 121.4737)!))
@@ -53,6 +53,13 @@ struct MediaFormatsAndOfflineTests {
         #expect(paris.contains("法国") && paris.contains("巴黎"))
         let newYork = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: 40.7128, longitude: -74.006)!))
         #expect(newYork.contains("美国") && newYork.contains("纽约"))
+        // Small worldwide travel destinations below the old 15,000 cutoff resolve too.
+        let ushuaia = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: -54.8019, longitude: -68.3030)!))
+        #expect(ushuaia.contains("阿根廷") && ushuaia.contains("乌斯怀亚"))
+        let hofn = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: 64.2539, longitude: -15.2082)!))
+        #expect(hofn.contains("冰岛") && hofn.contains("赫本"))
+        let zermatt = try #require(OfflineCityIndex.lookup(GeoCoordinate(latitude: 46.0207, longitude: 7.7491)!))
+        #expect(zermatt.contains("瑞士") && zermatt.contains("采尔马特"))
         // A point in the open Pacific is beyond the nearest-city threshold.
         #expect(OfflineCityIndex.lookup(GeoCoordinate(latitude: 0, longitude: -140)!) == nil)
     }

@@ -14,10 +14,10 @@ FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.
 The application uses Apple system frameworks, which are supplied by macOS and
 are not redistributed in this repository.
 
-The bundled offline city index (`offline-cities.txt`) incorporates data from
-GeoNames (https://www.geonames.org/), licensed under Creative Commons
-Attribution 4.0 (CC BY 4.0), and Unicode CLDR territory names (Unicode License
-v3). See THIRD_PARTY_NOTICES.md for attribution details.
+The bundled offline city index (`offline-cities.txt`, GeoNames cities500)
+incorporates data from GeoNames (https://www.geonames.org/), licensed under
+Creative Commons Attribution 4.0 (CC BY 4.0), and Unicode CLDR territory names
+(Unicode License v3). See THIRD_PARTY_NOTICES.md for attribution details.
 
 Earlier releases that bundled a Python USB helper and third-party libraries
 remain available, together with their notices, from the corresponding Git
