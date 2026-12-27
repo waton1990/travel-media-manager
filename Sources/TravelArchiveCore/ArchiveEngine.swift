@@ -4,7 +4,11 @@ import CryptoKit
 
 public enum ArchiveEngine {
     private static let bufferSize = 1_048_576
-    private static let checkpointBytes: Int64 = 8 * 1_048_576
+    /// Unclean-exit journal checkpoint interval. Cancellation and errors still
+    /// flush the exact current byte offset in their catch handlers, so cancel
+    /// resume keeps its exact position while normal copies avoid thousands of
+    /// per-8MB fsync + atomic rename cycles on large video files.
+    private static let checkpointBytes: Int64 = 256 * 1_048_576
     private static let spaceMargin: Int64 = 10 * 1_048_576
 
     /// Read-only preflight. This never creates a directory or a test file.
@@ -307,6 +311,13 @@ public enum ArchiveEngine {
         return ResumeStore.hex(copy.finalize())
     }
 
+    private static func hashZeroCopy(_ hasher: inout SHA256, buffer: inout [UInt8], count: Int) {
+        buffer.withUnsafeBytes { raw in
+            let view = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: count, deallocator: .none)
+            hasher.update(data: view)
+        }
+    }
+
     private static func copyAndVerifyOne(
         _ file: MediaFile, relative: [String], sourceFD: Int32, destinationFD: Int32, targetFD: Int32,
         journal: inout ArchiveResumeJournal, request: ArchiveRequest,
@@ -407,9 +418,8 @@ public enum ArchiveEngine {
                     guard Int64(count) <= remaining else {
                         throw ArchiveError.invalid("素材在复制时变大，请重新扫描：\(name)")
                     }
-                    try Task.checkCancellation()
                     try writeAll(tempFD, buffer: buffer, count: count, name: name)
-                    sourceHash.update(data: Data(buffer[0..<count]))
+                    hashZeroCopy(&sourceHash, buffer: &buffer, count: count)
                     copied += Int64(count)
                     if copied - lastCheckpoint >= checkpointBytes || copied == file.size {
                         guard let current = journal.entries[name] else { break }
@@ -464,7 +474,7 @@ public enum ArchiveEngine {
             guard verified <= file.size, Int64(count) <= file.size - verified else {
                 throw ArchiveError.invalid("目标文件在校验时发生变化：\(name)")
             }
-            targetHash.update(data: Data(buffer[0..<count]))
+            hashZeroCopy(&targetHash, buffer: &buffer, count: count)
             verified += Int64(count)
             update(.verifying, work: copied + verified)
         }

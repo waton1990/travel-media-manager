@@ -101,7 +101,8 @@ struct LivePhotoImportModeTests {
         #expect(!original.canArchive && original.issues.count == 2)
         let still = try select(original, mode: .stillOnly)
         #expect(still.canArchive && still.issues.isEmpty && still.totalBytes == 20)
-        #expect(!(try select(original, mode: .complete)).canArchive)
+        let completeRenamed = try select(original, mode: .complete)
+        #expect(completeRenamed.canArchive && Set(completeRenamed.files.map { $0.name.lowercased() }).count == 3)
         let extraPhoto = file("other", .photo, name: "P.heic")
         let extraAsset = DeviceTravelAsset(id: "other-asset", name: extraPhoto.name, kind: .photo, captureDay: day,
                                           coordinate: GeoCoordinate(latitude: 31.23, longitude: 121.47), fileIDs: [extraPhoto.id])
@@ -109,7 +110,9 @@ struct LivePhotoImportModeTests {
         let result = try DevicePlaceSelection.report(from: source(f, files: files + [extraPhoto]),
                                                       groups: [DevicePlaceGroup(id: group.id, name: group.name, assets: group.assets + [extraAsset])],
                                                       selectedGroupIDs: [group.id], selectedUnknownAssetIDs: [], livePhotoImportMode: .stillOnly)
-        #expect(!result.canArchive && result.issues.filter(\.isFilenameCollision).count == 2)
+        #expect(result.canArchive && !result.issues.contains(where: { $0.isFilenameCollision }))
+        #expect(Set(result.files.map { $0.name.lowercased() }).count == result.files.count)
+        #expect(result.issues.contains { $0.id == "selection:renamed-duplicates" && !$0.isBlocking })
     }
 
     @Test func plannerRequiresExplicitModeAndRejectsCompanionVideosOrMalformedProjection() throws {

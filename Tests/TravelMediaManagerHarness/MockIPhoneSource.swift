@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import TravelArchiveCore
@@ -38,6 +39,7 @@ final class IPhoneSource: ObservableObject {
     }
     func stop() { selectedDeviceID = nil; isReady = false }
     func cancelPendingReads() { cancelPendingReadsCount += 1; catalogRevision += 1 }
+    func thumbnail(forAssetID assetID: String, maxPixelSize: Int = 160) async -> NSImage? { nil }
     func simulateCatalogChange() { catalogRevision += 1 }
     func finishAccess() async {
         finishAccessCount += 1

@@ -114,6 +114,10 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var livePhotoImportMode: LivePhotoImportMode = .complete
     @Published private(set) var sourceURL: URL?
+    @Published private(set) var sourceInspection: FolderSourceInspection?
+    @Published private(set) var archiveCopySpeedMBps: Double?
+    @Published private(set) var archiveCopiedBytes: Int64 = 0
+    @Published private(set) var archiveTotalCopyBytes: Int64 = 0
     @Published private(set) var destinationURL: URL?
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var preview: ArchivePreview?
@@ -142,6 +146,7 @@ final class AppModel: ObservableObject {
     private var observers = Set<AnyCancellable>()
     private var sourceFolderAccess: SelectedFolderAccess?
     private var destinationFolderAccess: SelectedFolderAccess?
+    private var thumbnailCache: [String: NSImage] = [:]
 
     init() {
         phone.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
@@ -179,6 +184,37 @@ final class AppModel: ObservableObject {
     var capturedHereCount: Int {
         locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .capturedHere }.count }
     }
+    var inferredPlaceCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter(\.placeIsInferred).count }
+    }
+    var blockingIssueCount: Int {
+        (preview?.issues ?? []).filter(\.isBlocking).count
+    }
+    /// Short human-readable explanation shown next to a disabled Import button so
+    /// the user never wonders why importing is unavailable.
+    var importBlockedReason: String? {
+        guard !isBusy else { return nil }
+        guard phase == .ready else { return nil }
+        if sourceKind == .iphone, !hasPlaceSelection {
+            return "先在左侧勾选城市或素材"
+        }
+        if (preview?.fileCount ?? 0) == 0 {
+            return "当前选择没有可导入的文件"
+        }
+        if plan == nil || !destinationValidated {
+            return "保存位置不可用，请查看右侧提示"
+        }
+        if preview?.canArchive != true {
+            return blockingIssueCount > 0 ? "有 \(blockingIssueCount) 个问题阻止导入，见右侧提示" : "暂时不能导入，请查看右侧提示"
+        }
+        if sourceKind == .iphone && !phonePlanIsCurrent {
+            return "设备连接已变化，请重新扫描"
+        }
+        if sourceKind == .iphone && (!phone.isReady || phone.isDiscovering) {
+            return phone.isDiscovering ? "正在查找设备，请稍候" : "手机连接已断开，请重新扫描"
+        }
+        return nil
+    }
     var needsReviewCount: Int {
         locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .needsReview }.count }
     }
@@ -194,7 +230,7 @@ final class AppModel: ObservableObject {
     }
     var inputHint: String {
         if hasDeviceSelection {
-            return "已找到所选日期内的素材，已按公开拍摄信息分为本机拍摄、待确认与已排除。请展开地点核对并选择本次旅行素材。"
+            return "直接在左侧勾选城市卡片即可选择整城素材（无需展开）；没有定位的照片会参考前后有定位素材的拍摄时间归入城市，标有“按时间推断”。"
         }
         do { _ = try makeRequest(); return "准备好后，扫描所选日期内的素材。" }
         catch { return error.localizedDescription }
@@ -205,7 +241,7 @@ final class AppModel: ObservableObject {
         case .idle: return "等待扫描"
         case .scanning: return "扫描中"
         case .ready:
-            if hasDeviceSelection && matchedAssetCount > 0 && !hasPlaceSelection { return "请选择地点" }
+            if hasDeviceSelection && matchedAssetCount > 0 && !hasPlaceSelection { return "请勾选城市" }
             return preview?.fileCount == 0 ? "没有可归档素材" : (canArchive ? "待确认" : "请检查提示")
         case .archiving: return archiveProgress?.stage == .verifying ? "校验中" : (sourceKind == .iphone ? "导入中" : "复制中")
         case .succeeded: return "归档完成"
@@ -273,6 +309,105 @@ final class AppModel: ObservableObject {
         updateDeviceSelection()
     }
 
+    func selectUnknownGroup(_ groupID: String, selected: Bool) {
+        guard !isBusy, phase == .ready,
+              let group = locationGroups.first(where: { $0.id == groupID && $0.isUnknown }) else { return }
+        let ids = Set(group.assets.map(\.id))
+        if selected { selectedUnknownAssetIDs.formUnion(ids) } else { selectedUnknownAssetIDs.subtract(ids) }
+        updateDeviceSelection()
+    }
+
+    /// Toggles all non-unknown cities at once; unknown group keeps its own explicit choice.
+    func setAllKnownGroupsSelected(_ selected: Bool) {
+        guard !isBusy, phase == .ready else { return }
+        let known = locationGroups.filter { !$0.isUnknown }
+        if selected {
+            for group in known {
+                selectedGroupIDs.insert(group.id)
+                excludedKnownAssetIDs.subtract(group.assets.map(\.id))
+            }
+        } else {
+            selectedGroupIDs.subtract(known.map(\.id))
+            excludedKnownAssetIDs = []
+        }
+        updateDeviceSelection()
+    }
+
+    /// Card checkbox semantics: select/deselect ONLY the assets in this group
+    /// judged as captured by this phone ("本机拍摄"), never silently pulling in
+    /// excluded downloads or needs-review items. Tapping again deselects them.
+    func toggleGroupCapturedHere(_ groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let captured = Set(group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id))
+        guard !captured.isEmpty else { return }
+        let allGroupIDs = Set(group.assets.map(\.id))
+        let current = Set(allGroupIDs.filter { isAssetSelected($0, in: group) })
+        let next: Set<String> = current == captured ? [] : captured
+        if group.isUnknown {
+            selectedUnknownAssetIDs.subtract(allGroupIDs)
+            selectedUnknownAssetIDs.formUnion(next)
+        } else if next.isEmpty {
+            selectedGroupIDs.remove(group.id)
+            excludedKnownAssetIDs.subtract(allGroupIDs)
+        } else {
+            selectedGroupIDs.insert(group.id)
+            excludedKnownAssetIDs.subtract(allGroupIDs)
+            excludedKnownAssetIDs.formUnion(allGroupIDs.subtracting(next))
+        }
+        updateDeviceSelection()
+    }
+
+    /// Explicit whole-group toggle (includes excluded and needs-review items).
+    func toggleAllInGroup(_ groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let allSelected = !group.assets.isEmpty && selectedCount(in: group) == group.assets.count
+        if group.isUnknown { selectUnknownGroup(group.id, selected: !allSelected) }
+        else { selectLocation(group.id, selected: !allSelected) }
+    }
+
+    /// Cached small preview thumbnails from the connected phone. Cached images
+    /// are always returned; fresh USB fetches pause while a task is busy so
+    /// copying never competes with thumbnail requests.
+    func thumbnail(forAssetID assetID: String, maxPixelSize: Int = 160) async -> NSImage? {
+        let bucket = maxPixelSize > 200 ? 480 : 160
+        let key = "\(assetID):\(bucket)"
+        if let cached = thumbnailCache[key] { return cached }
+        guard phase == .ready, !isBusy, sourceKind == .iphone else { return nil }
+        guard let image = await phone.thumbnail(forAssetID: assetID, maxPixelSize: bucket) else { return nil }
+        if phase == .ready { thumbnailCache[key] = image }
+        return image
+    }
+
+    /// Replaces selection with all assets judged captured by this phone across
+    /// every group (including unknown location when its camera info matches).
+    func selectAllCapturedHere() {
+        guard !isBusy, phase == .ready else { return }
+        selectedGroupIDs = []
+        selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+        for group in locationGroups {
+            let ids = Set(group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id))
+            guard !ids.isEmpty else { continue }
+            if group.isUnknown {
+                selectedUnknownAssetIDs.formUnion(ids)
+            } else {
+                selectedGroupIDs.insert(group.id)
+                excludedKnownAssetIDs.formUnion(Set(group.assets.map(\.id)).subtracting(ids))
+            }
+        }
+        updateDeviceSelection()
+    }
+
+    /// Clears only the checkboxes. Keeps the scan result and device session open
+    /// so the user can immediately pick again without rescanning or reconnecting.
+    func clearSelection() {
+        guard !isBusy, phase == .ready else { return }
+        selectedGroupIDs = []
+        selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+        updateDeviceSelection()
+    }
+
     func capturedHereCount(in group: DevicePlaceGroup) -> Int {
         group.assets.filter { $0.origin.verdict == .capturedHere }.count
     }
@@ -295,7 +430,9 @@ final class AppModel: ObservableObject {
         let captured = group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id)
         guard !captured.isEmpty else { return }
         if group.isUnknown {
-            selectedUnknownAssetIDs = Set(captured)
+            let groupIDs = Set(group.assets.map(\.id))
+            selectedUnknownAssetIDs.subtract(groupIDs)
+            selectedUnknownAssetIDs.formUnion(captured)
         } else {
             selectedGroupIDs.insert(groupID)
             excludedKnownAssetIDs = Set(group.assets.map(\.id)).subtracting(captured)
@@ -314,9 +451,19 @@ final class AppModel: ObservableObject {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = true
-        panel.directoryURL = isSource ? sourceURL : destinationURL
+        // Open the parent of the current source (e.g. /Volumes) rather than
+        // inside a specific card, so sibling camera volumes stay visible.
+        panel.directoryURL = isSource
+            ? (sourceURL?.deletingLastPathComponent() ?? URL(fileURLWithPath: "/Volumes"))
+            : destinationURL
         guard panel.runModal() == .OK, let url = panel.url else { return }
         setFolder(url, isSource: isSource)
+    }
+
+    @MainActor
+    private func applySourceInspection(_ result: FolderSourceInspection, for url: URL) {
+        guard sourceURL == url else { return }
+        sourceInspection = result
     }
 
     func setFolder(_ url: URL, isSource: Bool) {
@@ -328,6 +475,12 @@ final class AppModel: ObservableObject {
         if isSource {
             sourceFolderAccess = access
             sourceURL = url
+            sourceInspection = nil
+            let target = url
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let result = FolderSourceInspector.inspect(source: target)
+                await self?.applySourceInspection(result, for: target)
+            }
         } else {
             destinationFolderAccess = access
             destinationURL = url
@@ -531,6 +684,7 @@ final class AppModel: ObservableObject {
     }
 
     private func clearDeviceSelection() {
+        thumbnailCache = [:]
         fullDeviceReport = nil
         locationGroups = []
         selectedGroupIDs = []
@@ -582,6 +736,11 @@ final class AppModel: ObservableObject {
         interruptedReason = nil
         resumeStatus = nil
         keptResume = false
+        archiveCopySpeedMBps = nil
+        archiveCopiedBytes = 0
+        archiveTotalCopyBytes = 0
+        lastSpeedSampleTime = nil
+        lastSpeedSampleBytes = nil
     }
 
     private func finishScan(_ plan: ArchivePlan, destinationError: String?, id: UUID) {
@@ -659,9 +818,32 @@ final class AppModel: ObservableObject {
                 guard self.operationID == id, self.phase == .archiving else { return }
                 self.archiveProgress = value
                 self.completedFiles = value.completedFiles
+                let totalCopy = max(value.totalBytes / 2, 1)
+                self.archiveTotalCopyBytes = totalCopy
+                let copied = value.stage == .copying ? min(value.completedBytes, totalCopy) : totalCopy
+                self.archiveCopiedBytes = copied
+                let now = ProcessInfo.processInfo.systemUptime
+                if value.stage == .copying, copied > 0 {
+                    if let lastTime = self.lastSpeedSampleTime, let lastBytes = self.lastSpeedSampleBytes,
+                       now - lastTime >= 1.5 {
+                        let dt = now - lastTime
+                        let instant = Double(max(0, copied - lastBytes)) / dt / 1_048_576
+                        self.archiveCopySpeedMBps = self.archiveCopySpeedMBps.map { $0 * 0.6 + instant * 0.4 } ?? instant
+                        self.lastSpeedSampleTime = now
+                        self.lastSpeedSampleBytes = copied
+                    } else if self.lastSpeedSampleTime == nil {
+                        self.lastSpeedSampleTime = now
+                        self.lastSpeedSampleBytes = copied
+                    }
+                } else if value.stage == .verifying {
+                    self.archiveCopySpeedMBps = nil
+                }
             }
         }
     }
+
+    private var lastSpeedSampleTime: TimeInterval?
+    private var lastSpeedSampleBytes: Int64?
 }
 
 private final class ProgressThrottle: @unchecked Sendable {

@@ -1,6 +1,18 @@
 # 商店沙盒候选构建
 
-## 2026-12-21：断点续传、格式扩展与离线城市库 build15
+## 2026-12-27：多卷提示与导入提速 build19（当前候选）
+
+当前构建配置为 **0.3.4 / build19，macOS 14.0 或更新版本**。在 build16～18 的基础上（扫描范围与会话稳定性、城市直选与同名消歧、无定位时间推断、公开缩略图网格与非标准关联处理），build19 新增：文件夹来源选择后立刻预统计媒体文件数／总大小／被忽略 LRF 数量与空间（纯目录 stat）、`/Volumes` 下其他带 `DCIM`/`DJI` 的相机存储卷提示与一键改选、选择目录默认打开上次来源的上一级目录、复制进度显示已复制 X/Y GB／实时 MB/s／预计剩余时间；断点记录落盘间隔由 8 MB 提高到 256 MB（取消／出错时仍精确保存当前偏移），SHA-256 改用零拷贝视图。界面补充解释 LRF 为 DJI 低清代理视频（非 LUT）并显示忽略数量。这些改动不新增沙盒权限、不恢复旧 USB helper 或内部照片数据库访问、不新增第三方组件；包资源清单与 build15 相同（新增资源仅 `offline-cities.txt`，build15 已列入）。
+
+**2026-12-27 本地离线检查通过 318 项**：核心 162 项、AppModel 90 项、地点解析 29 项、商店打包 37 项；`python3 scripts/check-public-release.py --tracked` 通过（85 个公开源码文件）。release 编译通过。
+
+**2026-12-27 签名与打包验证**：工作环境不允许在沙盒内嵌套 `sandbox-exec`，`scripts/build-store-app.sh` 无法直接运行；按脚本相同步骤用 `swift build --disable-sandbox --configuration release --product TravelMediaManager` 编译、复制相同资源、以本机 Developer ID Application 身份签名（hardened runtime、安全时间戳、`packaging/store-app.entitlements`），`scripts/verify-store-app.py` 校验通过（本地沙盒候选与 1 个 Mach-O 的签名／权限）。随后用本机 3rd Party Mac Developer Application／Installer 证书与团队 ID 运行 `scripts/package-store-distribution.py`，生成 `0.3.4 / build19` 的 `.pkg` 并通过本地校验（位于临时目录，未写入 `outputs/`，未上传）。这只证明本地结构与签名检查通过，不代表商店审核或沙盒运行时行为已验收。
+
+**真机验收状态**：build16／18 的扫描范围、来源判定、城市分组、缩略图显示与城市勾选已在真机核对（选定 3 天范围约 3 秒返回 27 项素材／43 个文件；选定 7 天范围约 1.6 秒返回 469 项，全选后无阻止问题、`prepare` 通过；GUI 中大坂 75/87 勾选正确、缩略图网格渲染正常、导入按钮可用，但未在该轮点击导入落盘）。build14～19 的完整导入落盘、真实断连／复制中断／断点续传、RAW 元数据读取、离线城市匹配准确性与真实 GPS 城市解析仍未完成真机验证；最终商店签名包未在真机启动运行，尚未上传或提交审核。
+
+下方 build15／14／13 记录为对应版本的历史结果；build16～19 的新行为与打包结论须单独验收，不能沿用旧结论。
+
+## 2026-12-21：断点续传、格式扩展与离线城市库 build15（历史）
 
 当前构建配置为 **0.3.4 / build15，macOS 14.0 或更新版本**。在 build14 的公开 USB 通道与来源参考筛选基础上，build15 新增：文件夹与 iPhone 归档的断点续传（旅行目录内隐藏断点记录与分片，重扫后同选择可继续，可放弃断点）、常见相机 RAW／运动相机视频扩展名、随应用资源打包的全球离线城市库（GeoNames cities500，237,873 个地点，覆盖 246 个国家／地区，约 8.7 MB；默认本机匹配不联网，iPhone 来源可选联网补查）。
 
@@ -93,7 +105,7 @@ python3 scripts/package-store-distribution.py \
 ```sh
 python3 scripts/package-store-distribution.py \
   "outputs/app-store/旅行素材管家.app" \
-  --output "outputs/store-distribution/0.3.4-build15" \
+  --output "outputs/store-distribution/0.3.4-build19" \
   --app-identity "应用分发证书 SHA-1" \
   --installer-identity "安装包分发证书 SHA-1" \
   --team-id "团队 ID"

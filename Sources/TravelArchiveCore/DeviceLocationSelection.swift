@@ -38,13 +38,29 @@ public struct DeviceTravelAsset: Identifiable, Sendable {
     public let localPlaceName: String?
     /// Display-only public-metadata origin suggestion; never blocks selection.
     public let origin: CameraOriginAssessment
+    /// Exact capture time when available, used to infer city for unlocated assets.
+    public let captureDate: Date?
+    /// True when this asset had no usable location name and was grouped into a
+    /// city by its capture time relative to neighbouring located assets.
+    public let placeIsInferred: Bool
+    public let placeInferenceNote: String?
 
     public init(id: String, name: String, kind: MediaKind, captureDay: CaptureDay, coordinate: GeoCoordinate?, fileIDs: [String], localPlaceName: String? = nil,
-                origin: CameraOriginAssessment = .unclassified) {
+                origin: CameraOriginAssessment = .unclassified, captureDate: Date? = nil,
+                placeIsInferred: Bool = false, placeInferenceNote: String? = nil) {
         self.id = id; self.name = name; self.kind = kind
         self.captureDay = captureDay; self.coordinate = coordinate; self.fileIDs = fileIDs
         self.localPlaceName = localPlaceName
         self.origin = origin
+        self.captureDate = captureDate
+        self.placeIsInferred = placeIsInferred
+        self.placeInferenceNote = placeInferenceNote
+    }
+
+    func assigningInferredPlace(note: String) -> DeviceTravelAsset {
+        DeviceTravelAsset(id: id, name: name, kind: kind, captureDay: captureDay, coordinate: coordinate,
+            fileIDs: fileIDs, localPlaceName: localPlaceName, origin: origin, captureDate: captureDate,
+            placeIsInferred: true, placeInferenceNote: note)
     }
 }
 
@@ -63,8 +79,10 @@ public enum DevicePlaceSelection {
     public static let unknownGroupID = "unknown"
 
     /// Place names come from validated local records or geocoding, keyed by asset identifier.
-    /// A missing coordinate or unresolved name stays in the unknown group.
-    public static func groups(assets: [DeviceTravelAsset], resolvedPlaceNames: [String: String]) throws -> [DevicePlaceGroup] {
+    /// Assets without a confirmed coordinate may still enter a city bucket when
+    /// `inferredPlaces` assigns one from neighbouring capture times; otherwise they stay unknown.
+    public static func groups(assets: [DeviceTravelAsset], resolvedPlaceNames: [String: String],
+                              inferredPlaces: [String: InferredCity] = [:]) throws -> [DevicePlaceGroup] {
         var seen = Set<String>()
         var buckets: [String: [DeviceTravelAsset]] = [:]
         var unknown: [DeviceTravelAsset] = []
@@ -75,11 +93,15 @@ public enum DevicePlaceSelection {
             let name = resolvedPlaceNames[asset.id]?.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping ?? ""
             if asset.coordinate != nil, !name.isEmpty {
                 buckets[name, default: []].append(asset)
+            } else if let inferred = inferredPlaces[asset.id],
+                      !inferred.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let cleanName = inferred.name.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+                buckets[cleanName, default: []].append(asset.assigningInferredPlace(note: inferred.note))
             } else {
                 unknown.append(asset)
             }
         }
-        guard Set(resolvedPlaceNames.keys).isSubset(of: seen) else {
+        guard Set(resolvedPlaceNames.keys).isSubset(of: seen), Set(inferredPlaces.keys).isSubset(of: seen) else {
             throw ArchiveError.invalid("地点解析结果与当前素材不一致，请重新扫描。")
         }
         func sorted(_ assets: [DeviceTravelAsset]) -> [DeviceTravelAsset] {
@@ -138,7 +160,7 @@ public enum DevicePlaceSelection {
                       asset.kind == .photo || asset.kind == .video,
                       CaptureDay(year: asset.captureDay.year, month: asset.captureDay.month, day: asset.captureDay.day) == asset.captureDay,
                       source.request.start <= asset.captureDay, asset.captureDay <= source.request.end,
-                      group.isUnknown || asset.coordinate != nil else {
+                      group.isUnknown || asset.coordinate != nil || asset.placeIsInferred else {
                     throw ArchiveError.invalid("地点素材的标识、类型、日期或位置信息不一致，请重新扫描。")
                 }
                 if group.isUnknown { unknownAssetIDs.insert(asset.id) }
@@ -201,13 +223,18 @@ public enum DevicePlaceSelection {
             }
         }
 
-        let selected = source.files.filter { selectedFileIDs.contains($0.id) }
+        let selectedFiles = source.files.filter { selectedFileIDs.contains($0.id) }
         // Validate and normalize dates using both original components before
         // omitting any bytes from the import. Mode changes always start here
         // from the retained complete scan, so switching back restores the pair.
-        let complete = try DeviceMediaPlanner.scan(items: selected, request: source.request, deviceID: source.deviceID, deviceName: source.deviceName)
+        let complete = try DeviceMediaPlanner.scan(items: selectedFiles, request: source.request, deviceID: source.deviceID, deviceName: source.deviceName)
         let projected = complete.files.filter { livePhotoImportMode == .complete || $0.kind != .video || $0.companionIDs.isEmpty }
-        let planned = try DeviceMediaPlanner.scan(items: projected, request: source.request, deviceID: source.deviceID,
+        // Different cities or days on a phone can share filenames (e.g. IMG_0001
+        // after a restore). Disambiguate the final target set with a numeric
+        // suffix instead of blocking import, keeping Live Photo mates on one
+        // shared stem so they still pair in the destination folder.
+        let (uniquified, renamedCount) = uniquifyTargetNames(selected: projected, assetIDs: selectedAssetIDs, groups: groups)
+        let planned = try DeviceMediaPlanner.scan(items: uniquified, request: source.request, deviceID: source.deviceID,
                                                  deviceName: source.deviceName, livePhotoImportMode: livePhotoImportMode)
         let omittedIDs = selectedFileIDs.subtracting(complete.files.map(\.id)).union(Set(projected.map(\.id)).subtracting(planned.files.map(\.id)))
         let omissions: [DeviceScanIssue] = omittedIDs.isEmpty ? [] : [
@@ -227,10 +254,66 @@ public enum DevicePlaceSelection {
                 return ids.isEmpty || !ids.isSubset(of: assetIDs) || !ids.isDisjoint(with: selectedAssetIDs)
             }
         }
+        let renameNotes: [DeviceScanIssue] = renamedCount > 0 ? [
+            DeviceScanIssue(id: "selection:renamed-duplicates", name: "同名文件",
+                message: "所选素材中有 \(renamedCount) 个文件与前面的素材同名，已自动加序号区分（实况照片与配套视频保持同名），不会覆盖任何文件。")
+        ] : []
         return DeviceScanReport(request: source.request, deviceID: source.deviceID, deviceName: source.deviceName,
-                                files: planned.files, issues: mergedIssues(retained + complete.issues.filter { !$0.isFilenameCollision } + planned.issues + omissions),
+                                files: planned.files, issues: mergedIssues(retained + complete.issues.filter { !$0.isFilenameCollision } + planned.issues + omissions + renameNotes),
                                 outsideRangeCount: source.outsideRangeCount, ignoredCount: source.ignoredCount,
                                 livePhotoImportMode: livePhotoImportMode)
+    }
+
+    private static func uniquifyTargetNames(selected: [DeviceMediaItem], assetIDs: Set<String>,
+                                            groups: [DevicePlaceGroup]) -> ([DeviceMediaItem], Int) {
+        let byID = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0) })
+        var orderedAssets: [(captureDay: CaptureDay, name: String, id: String, files: [DeviceMediaItem])] = []
+        for group in groups {
+            for asset in group.assets where assetIDs.contains(asset.id) {
+                let components = asset.fileIDs.compactMap { byID[$0] }
+                guard !components.isEmpty else { continue }
+                orderedAssets.append((asset.captureDay, asset.name, asset.id, components))
+            }
+        }
+        orderedAssets.sort { ($0.captureDay, $0.name, $0.id) < ($1.captureDay, $1.name, $1.id) }
+        // Any selected file not attached to a group asset (defensive) also gets a slot.
+        let groupedFileIDs = Set(orderedAssets.flatMap { $0.files.map(\.id) })
+        for file in selected where !groupedFileIDs.contains(file.id) {
+            if let day = file.captureDay { orderedAssets.append((day, file.name, file.id, [file])) }
+        }
+
+        var usedKeys = Set<String>()
+        var result: [String: DeviceMediaItem] = [:]
+        var renamedCount = 0
+        for entry in orderedAssets {
+            let sortedComponents = entry.files.sorted { ($0.kind == .photo ? 0 : 1, $0.id) < ($1.kind == .photo ? 0 : 1, $1.id) }
+            let stem = ((sortedComponents.first?.name ?? entry.name) as NSString).deletingPathExtension
+            for sequence in 1...100_000 {
+                var candidates: [(id: String, name: String)] = []
+                for component in sortedComponents {
+                    let ext = (component.name as NSString).pathExtension
+                    let candidate: String
+                    if sequence == 1 {
+                        candidate = component.name
+                    } else {
+                        candidate = "\(stem)-\(sequence)" + (ext.isEmpty ? "" : ".\(ext)")
+                    }
+                    candidates.append((component.id, candidate))
+                }
+                let keys = candidates.map { DeviceMediaPlanner.collisionKey($0.name) }
+                guard keys.allSatisfy({ !usedKeys.contains($0) }) else { continue }
+                usedKeys.formUnion(keys)
+                for (id, newName) in candidates {
+                    guard let item = byID[id] else { continue }
+                    if newName != item.name { renamedCount += 1 }
+                    result[id] = DeviceMediaItem(id: item.id, name: newName, kind: item.kind, size: item.size,
+                        captureDay: item.captureDay, dateBasis: item.dateBasis,
+                        companionIDs: item.companionIDs, hasDateConflict: item.hasDateConflict)
+                }
+                break
+            }
+        }
+        return (selected.compactMap { result[$0.id] }, renamedCount)
     }
 
     private static func mergedIssues(_ issues: [DeviceScanIssue]) -> [DeviceScanIssue] {

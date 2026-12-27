@@ -99,8 +99,10 @@ struct LocationSelectionTests {
         let shanghai = try select(planned, groups, cities: ["上海"])
         #expect(shanghai.canArchive && shanghai.issues.isEmpty && shanghai.files.map(\.id) == ["a"])
         let both = try select(planned, groups, cities: ["上海", "杭州"])
-        #expect(!both.canArchive && both.issues.count == 2)
-        #expect(both.issues.allSatisfy { $0.isFilenameCollision })
+        #expect(both.canArchive && !both.issues.contains(where: { $0.isBlocking }))
+        #expect(Set(both.files.map(\.id)) == ["a", "b"])
+        #expect(Set(both.files.map { $0.name.lowercased() }).count == 2)
+        #expect(both.issues.contains { $0.id == "selection:renamed-duplicates" && !$0.isBlocking })
     }
 
     @Test func livePhotoFilesStayTogetherAndCannotBeSplitAcrossAssets() throws {

@@ -12,11 +12,14 @@ public struct CameraCaptureEvidence: Sendable {
     public let warnings: [String]
     /// Public camera-identity evidence only; never used to assert authorship.
     public let origin: CameraOriginEvidence
+    /// Best available exact capture timestamp for time-based city inference.
+    public let captureDate: Date?
 
     public init(date: DeviceDateResolution, observedDays: Set<CaptureDay>, coordinate: GeoCoordinate?, warnings: [String] = [],
-                origin: CameraOriginEvidence = .unavailable) {
+                origin: CameraOriginEvidence = .unavailable, captureDate: Date? = nil) {
         self.date = date; self.observedDays = observedDays; self.coordinate = coordinate; self.warnings = warnings
         self.origin = origin
+        self.captureDate = captureDate
     }
 }
 
@@ -46,6 +49,23 @@ public enum PublicCameraMetadata {
         var cameraMake: String?
         var cameraModel: String?
         var hasCaptureParameters = false
+        var exifInstant: Date?
+        var videoInstant: Date?
+        let isoParser = ISO8601DateFormatter()
+        isoParser.formatOptions = [.withInternetDateTime]
+        let isoFractionalParser = ISO8601DateFormatter()
+        isoFractionalParser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func parseInstant(_ value: Any, isVideo: Bool) -> Date? {
+            guard let text = value as? String else { return nil }
+            if isVideo {
+                if let d = isoFractionalParser.date(from: text) ?? isoParser.date(from: text) { return d }
+            }
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = timeZone
+            f.dateFormat = isVideo ? "yyyy-MM-dd HH:mm:ss Z" : "yyyy:MM:dd HH:mm:ss"
+            return f.date(from: text)
+        }
         let quickDateKeys = Set([AVMetadataKey.quickTimeMetadataKeyCreationDate.rawValue,
                                 AVMetadataIdentifier.quickTimeMetadataCreationDate.rawValue])
         func walk(_ value: Any, depth: Int) throws {
@@ -61,6 +81,11 @@ public enum PublicCameraMetadata {
                         sawMetadataKey = true
                         if key == (kCGImagePropertyExifDateTimeOriginal as String) || quickDateKeys.contains(key) {
                             dates.append(DeviceCaptureDateResolver.resolve(metadata: [key: child], deviceDate: nil, timeZone: timeZone))
+                            if quickDateKeys.contains(key) {
+                                if videoInstant == nil { videoInstant = parseInstant(child, isVideo: true) }
+                            } else if exifInstant == nil {
+                                exifInstant = parseInstant(child, isVideo: false)
+                            }
                         } else if key == (kCGImagePropertyGPSDictionary as String), let gps = child as? NSDictionary {
                             if let coordinate = exifCoordinate(gps) { coordinates.append(coordinate) }
                             else { warnings.append("公开 GPS 元数据不完整或无效，未据此推断城市。") }
@@ -117,7 +142,8 @@ public enum PublicCameraMetadata {
         return CameraCaptureEvidence(date: result, observedDays: observedDays,
             coordinate: uniqueCoordinates.count == 1 ? uniqueCoordinates.first : nil,
             warnings: warnings.filter { seen.insert($0).inserted },
-            origin: originEvidence)
+            origin: originEvidence,
+            captureDate: videoInstant ?? exifInstant ?? exifDate ?? catalogDate)
     }
 
     private static func decimal(_ value: Any?) -> Double? {
@@ -183,10 +209,64 @@ public struct PublicCameraPlan: Sendable {
     public let assets: [DeviceTravelAsset]
 }
 
+/// Catalog fields available before requesting file metadata from the device.
+public struct MetadataCatalogCandidate: Sendable {
+    public let id: String
+    public let relatedUUID: String?
+    public let catalogDate: Date?
+
+    public init(id: String, relatedUUID: String?, catalogDate: Date?) {
+        self.id = id; self.relatedUUID = relatedUUID; self.catalogDate = catalogDate
+    }
+}
+
 public enum PublicCameraCatalog {
     public static func kind(filename: String) -> MediaKind? {
         let kind = MediaFormats.kind(forFilename: filename)
         return kind == .photo || kind == .video ? kind : nil
+    }
+
+    /// Selects which items need an ImageCaptureCore metadata request before date
+    /// filtering. Uses public ICCameraItem.creationDate with a generous day margin
+    /// for timezone offset differences (never fileCreationDate). Entire relatedUUID
+    /// groups are selected together so companions share complete metadata evidence,
+    /// and items without a catalog date are never skipped.
+    public static func metadataInspectionIDs(candidates: [MetadataCatalogCandidate],
+                                            request: DeviceArchiveRequest,
+                                            marginDays: Int = 7) throws -> Set<String> {
+        try request.validateBasics()
+        guard marginDays >= 0, let timeZone = TimeZone(identifier: request.timeZoneIdentifier) else {
+            throw ArchiveError.invalid("日期预筛参数无效。")
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let startParts = DateComponents(year: request.start.year, month: request.start.month, day: request.start.day)
+        let endParts = DateComponents(year: request.end.year, month: request.end.month, day: request.end.day)
+        guard let startDate = calendar.date(from: startParts),
+              let endDate = calendar.date(from: endParts),
+              let lower = calendar.date(byAdding: .day, value: -marginDays, to: startDate),
+              let dayAfterEnd = calendar.date(byAdding: .day, value: 1, to: endDate),
+              let upper = calendar.date(byAdding: .day, value: marginDays, to: dayAfterEnd) else {
+            throw ArchiveError.invalid("无法计算日期预筛窗口。")
+        }
+        var groups: [String: [MetadataCatalogCandidate]] = [:]
+        for candidate in candidates {
+            if let related = candidate.relatedUUID, !related.isEmpty {
+                let invalid = related.utf8.count > 1024 || related.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+                groups[invalid ? "invalid:\(candidate.id)" : "related:\(related)", default: []].append(candidate)
+            } else {
+                groups["file:\(candidate.id)", default: []].append(candidate)
+            }
+        }
+        var selected = Set<String>()
+        for group in groups.values {
+            let intersects = group.contains { candidate in
+                guard let date = candidate.catalogDate else { return true }
+                return date >= lower && date < upper
+            }
+            if intersects { for candidate in group { selected.insert(candidate.id) } }
+        }
+        return selected
     }
 
     /// Relationships are exact public relatedUUID equality across the whole
@@ -243,76 +323,106 @@ public enum PublicCameraCatalog {
         let originByGroup = Dictionary(uniqueKeysWithValues: originComponents.map { entry in
             (entry.id, CameraOriginClassifier.assess(components: entry.components, dominant: dominantDevice))
         })
+        var skippedInvalid = 0
+        var splitStandaloneCount = 0
         for groupID in groups.keys.sorted() {
             let group = groups[groupID]!.sorted { $0.id < $1.id }
             let chosenDays = Set(group.compactMap { $0.evidence.date.day })
             let observedDays = group.reduce(into: chosenDays) { $0.formUnion($1.evidence.observedDays) }
-            let matchingDay = observedDays.sorted().first { request.start <= $0 && $0 <= request.end }
+            let intersectsRange = observedDays.contains(where: { request.start <= $0 && $0 <= request.end })
             let primary = group.first(where: { $0.kind == .photo }) ?? group[0]
-            let groupIDs = Set(group.map(\.id))
-            var problem: String?
-            if invalidRelationships.contains(groupID) {
-                problem = "公开关联标识无效，未按名称猜测实况配对，暂不能归档该素材。"
-            } else if group.contains(where: { $0.evidence.date.hasConflict }) || chosenDays.count > 1 {
-                problem = "明确关联素材的拍摄日期有冲突，未自动拆分或导入；请核对日期后重新扫描。"
-            } else if group.contains(where: { !(requiredLinks[$0.id] ?? []).isSubset(of: groupIDs.subtracting([$0.id])) }) {
-                problem = "公开目录明确列出的照片或视频伴随组件缺失，或关联标识不一致，未拆分导入。"
-            } else if group.count > 1 && !(group.count == 2 && group.filter({ $0.kind == .photo }).count == 1 && group.filter({ $0.kind == .video }).count == 1) {
-                problem = "公开关联标识没有对应一张照片和一段视频的完整组合，未将缺失或多余组件降级为独立素材。"
-            } else if group.contains(where: { !DeviceMediaPlanner.hasSafeName($0.name) || $0.size <= 0 || $0.size > Int64.max / 2 }) {
-                problem = "公开目录中的文件名或大小无效，暂不能安全归档。"
-            }
-            guard let matchingDay else {
+            guard intersectsRange else {
                 if observedDays.isEmpty { undated += group.count }
                 else { outside += group.count }
                 continue
             }
-            // Keep warnings for groups whose chosen or observed dates intersect
-            // the request. An EXIF-outside/catalog-inside conflict remains visible
-            // globally because no selectable asset can own that warning.
             let isSelectedDay = chosenDays.first.map { request.start <= $0 && $0 <= request.end } ?? false
-            let scope: DeviceScanIssue.Scope = problem != nil || isSelectedDay ? .assets([groupID]) : .global
+            let scope: DeviceScanIssue.Scope = isSelectedDay ? .assets([groupID]) : .global
             for file in group {
                 for (index, warning) in file.evidence.warnings.enumerated() {
                     issues.append(DeviceScanIssue(id: "metadata:\(file.id):\(index)", name: file.name, message: warning, scope: scope))
                 }
             }
-            if let problem {
-                assets.append(DeviceTravelAsset(id: groupID, name: primary.name, kind: primary.kind,
-                    captureDay: matchingDay, coordinate: nil, fileIDs: [],
-                    origin: originByGroup[groupID] ?? .unclassified))
-                issues.append(DeviceScanIssue(id: "blocked:\(groupID)", name: primary.name, message: problem,
-                    isBlocking: true, scope: .assets([groupID])))
-                continue
+
+            // Never build "empty-shell" unselectable assets. Zero-byte or unsafe
+            // names are skipped with a non-blocking notice; only a genuine
+            // relatedUUID group of 1 photo + 1 video with no date conflict and
+            // no out-of-group sidecar reference is paired as a Live Photo.
+            // Any other group is listed per file by its OWN capture date so
+            // every in-range item can be freely selected without blocking others.
+            let usable = group.filter {
+                ($0.kind == .photo || $0.kind == .video) && DeviceMediaPlanner.hasSafeName($0.name)
+                    && $0.size > 0 && $0.size <= Int64.max / 2
             }
-            guard let day = chosenDays.first else {
-                undated += group.count
-                continue
+            skippedInvalid += group.count - usable.count
+            guard !usable.isEmpty else { continue }
+            let usableIDs = Set(usable.map(\.id))
+            let hasDateConflict = usable.contains { $0.evidence.date.hasConflict } || chosenDays.count > 1
+            let hasOutGroupSidecar = usable.contains { !(requiredLinks[$0.id] ?? []).isSubset(of: usableIDs.subtracting([$0.id])) }
+            let isLivePair = usable.count == 2 && !invalidRelationships.contains(groupID) && !hasDateConflict
+                && !hasOutGroupSidecar
+                && usable.filter({ $0.kind == .photo }).count == 1
+                && usable.filter({ $0.kind == .video }).count == 1
+
+            if isLivePair, let day = chosenDays.first, request.start <= day, day <= request.end {
+                let fileIDs = usable.map(\.id)
+                for file in usable {
+                    items.append(DeviceMediaItem(id: file.id, name: file.name, kind: file.kind, size: file.size,
+                        captureDay: day, dateBasis: file.evidence.date.day == nil ? "明确关联组件的拍摄日期（\(day)）" : file.evidence.date.basis,
+                        companionIDs: fileIDs.filter { $0 != file.id }))
+                }
+                let coordinates = Set(usable.compactMap { $0.evidence.coordinate })
+                if coordinates.count > 1 {
+                    issues.append(DeviceScanIssue(id: "location:\(groupID)", name: primary.name,
+                        message: "实况照片关联组件的位置不一致，未沿用其中任一坐标；会按拍摄时间参考邻近素材归入城市或放入“位置未知”。", scope: .assets([groupID])))
+                }
+                let captureDate = primary.evidence.captureDate ?? usable.compactMap { $0.evidence.captureDate }.first
+                assets.append(DeviceTravelAsset(id: groupID, name: primary.name, kind: primary.kind, captureDay: day,
+                    coordinate: coordinates.count == 1 ? coordinates.first : nil, fileIDs: fileIDs,
+                    origin: originByGroup[groupID] ?? .unclassified, captureDate: captureDate))
+            } else {
+                let nonStandardGroup = usable.count > 1 || group.count > 1
+                var standaloneAdded = 0
+                for file in usable {
+                    guard let day = file.evidence.date.day, request.start <= day, day <= request.end else { continue }
+                    let assetID = (group.count == 1 && usable.count == 1) ? groupID : "asset:\(file.id)"
+                    items.append(DeviceMediaItem(id: file.id, name: file.name, kind: file.kind, size: file.size,
+                        captureDay: day, dateBasis: file.evidence.date.basis, companionIDs: []))
+                    let assessment = CameraOriginClassifier.assess(
+                        components: [CameraOriginClassifier.Component(kind: file.kind, evidence: file.evidence.origin)],
+                        dominant: dominantDevice)
+                    assets.append(DeviceTravelAsset(id: assetID, name: file.name, kind: file.kind, captureDay: day,
+                        coordinate: file.evidence.coordinate, fileIDs: [file.id],
+                        origin: assessment, captureDate: file.evidence.captureDate))
+                    standaloneAdded += 1
+                }
+                if nonStandardGroup && standaloneAdded > 0 { splitStandaloneCount += standaloneAdded }
+                for file in usable {
+                    guard let d = file.evidence.date.day else {
+                        if standaloneAdded == 0 { undated += 1 }
+                        continue
+                    }
+                    if !(request.start...request.end).contains(d) { outside += 1 }
+                }
             }
-            guard request.start <= day, day <= request.end else { outside += group.count; continue }
-            let fileIDs = group.map(\.id)
-            for file in group {
-                items.append(DeviceMediaItem(id: file.id, name: file.name, kind: file.kind, size: file.size,
-                    captureDay: day, dateBasis: file.evidence.date.day == nil ? "明确关联组件的拍摄日期（\(day)）" : file.evidence.date.basis,
-                    companionIDs: fileIDs.filter { $0 != file.id }))
-            }
-            let coordinates = Set(group.compactMap { $0.evidence.coordinate })
-            if coordinates.count > 1 {
-                issues.append(DeviceScanIssue(id: "location:\(groupID)", name: primary.name,
-                    message: "关联组件的位置不一致，整组放入“位置未知”。", scope: .assets([groupID])))
-            }
-            assets.append(DeviceTravelAsset(id: groupID, name: primary.name, kind: primary.kind, captureDay: day,
-                coordinate: coordinates.count == 1 ? coordinates.first : nil, fileIDs: fileIDs,
-                origin: originByGroup[groupID] ?? .unclassified))
         }
         if undated > 0 {
             issues.append(DeviceScanIssue(id: "metadata:undated", name: "日期未知",
-                message: "全库有 \(undated) 个文件未取得可用拍摄日期，无法判断是否属于本次旅行，未纳入；不会使用文件修改时间或文件名推断。"))
+                message: "候选素材中有 \(undated) 个文件未取得可用拍摄日期，无法判断是否属于本次旅行，未纳入；不会使用文件修改时间或文件名推断。"))
+        }
+        if skippedInvalid > 0 {
+            issues.append(DeviceScanIssue(id: "catalog:skipped-invalid", name: "无效文件已跳过",
+                message: "\(skippedInvalid) 个文件大小为 0 或文件名不合法，已跳过（不阻止其余素材选择与导入）。"))
+        }
+        if splitStandaloneCount > 0 {
+            issues.append(DeviceScanIssue(id: "association:standalone", name: "非标准关联已拆分",
+                message: "\(splitStandaloneCount) 个文件的公开关联不是标准「1 张照片 + 1 段视频」实况组合，已按普通独立照片/视频列出，可自由勾选导入。"))
         }
         let checked = try DeviceMediaPlanner.scan(items: items, request: request, deviceID: deviceID, deviceName: deviceName)
         guard checked.files.count == items.count else { throw ArchiveError.invalid("公开目录无法生成完整归档计划，请重新扫描。") }
         let report = DeviceScanReport(request: request, deviceID: deviceID, deviceName: deviceName,
-            files: checked.files, issues: issues + checked.issues, outsideRangeCount: outside, ignoredCount: checked.ignoredCount)
+            files: checked.files, issues: issues + checked.issues, outsideRangeCount: outside,
+            ignoredCount: checked.ignoredCount + skippedInvalid)
         return PublicCameraPlan(report: report, assets: assets)
     }
 }

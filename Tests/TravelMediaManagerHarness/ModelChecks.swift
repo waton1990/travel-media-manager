@@ -41,9 +41,22 @@ struct ModelChecks {
         try expect(model.preview?.fileCount == 2 && model.canArchive,
                    "individual known-asset selection restores the whole Live Photo")
         model.selectLocation(tianjin, selected: true)
-        try expect(!model.canArchive && model.preview?.issues.contains(where: \.isBlocking) == true, "cross-city duplicate filename blocks import")
+        try expect(model.canArchive && model.preview?.fileCount == 3 && model.importBlockedReason == nil,
+                   "cross-city duplicate filename is auto-suffixed and stays importable")
+        model.clearSelection()
+        try expect(model.phase == .ready && model.selectedAssetCount == 0 && !model.canArchive
+                   && model.importBlockedReason != nil && model.locationGroups.isEmpty == false,
+                   "clearSelection clears checkboxes without closing the session or scan")
+        model.selectAllCapturedHere()
+        try expect(model.phase == .ready && model.selectedAssetCount > 0 && model.canArchive,
+                   "one-click captured-here selection produces an importable plan")
+        model.clearSelection()
+        model.selectLocation(beijing, selected: true)
+        try expect(model.canArchive && model.preview?.fileCount == 2, "reselecting city after clear works")
+        model.selectLocation(tianjin, selected: true)
+        try expect(model.canArchive && model.preview?.fileCount == 3, "both cities remain selected after auto-suffix")
         model.selectLocation(tianjin, selected: false)
-        try expect(model.canArchive && model.preview?.fileCount == 2, "deselection removes obsolete collision")
+        try expect(model.canArchive && model.preview?.fileCount == 2, "deselecting city removes its files")
         model.selectUnknownAsset("unknown", selected: true)
         try expect(model.canArchive && model.preview?.assetCount == 2 && model.preview?.fileCount == 3, "unknown asset requires individual opt-in")
         try expect(model.preview?.totalBytes == 9_000_000, "complete plan counts both Live components and standalone video bytes")
@@ -135,14 +148,31 @@ struct ModelChecks {
         try expect(individualModel.preview?.fileCount == 1 && individualModel.excludedKnownAssetIDs == ["tianjin"],
                    "mode changes retain individual city exclusions")
         individualModel.selectLocation(beijing, selected: true)
-        try expect(individualModel.selectedAssetCount == 2 && individualModel.excludedKnownAssetIDs.isEmpty && !individualModel.canArchive,
-                   "select all restores excluded assets and recalculates filename collisions")
+        try expect(individualModel.selectedAssetCount == 2 && individualModel.excludedKnownAssetIDs.isEmpty
+                   && individualModel.canArchive && individualModel.preview?.fileCount == 2,
+                   "select all restores excluded assets and auto-suffixes duplicate names")
         individualModel.selectKnownAsset("tianjin", in: beijing, selected: false)
         try expect(individualModel.selectedAssetCount == 1 && individualModel.canArchive,
-                   "individual exclusion resolves a collision within the same city")
+                   "individual exclusion still narrows selection within the same city")
         individualModel.selectLocation(beijing, selected: false)
         try expect(individualModel.selectedAssetCount == 0 && individualModel.excludedKnownAssetIDs.isEmpty,
                    "clear all clears the city's exclusions and selection")
+
+        let capturedModel = makeSyntheticModel(destination: destination)
+        capturedModel.phone.combineKnownCity = true
+        await Task.yield()
+        capturedModel.scan()
+        try await finish(capturedModel)
+        capturedModel.toggleGroupCapturedHere(beijing)
+        try expect(capturedModel.selectedAssetCount == 1 && capturedModel.isAssetSelected("beijing", in: capturedModel.locationGroups[0])
+                   && !capturedModel.isAssetSelected("tianjin", in: capturedModel.locationGroups[0]) && capturedModel.canArchive,
+                   "city checkbox selects only captured-here assets and leaves needs-review unselected")
+        capturedModel.toggleGroupCapturedHere(beijing)
+        try expect(capturedModel.selectedAssetCount == 0 && capturedModel.phase == .ready,
+                   "tapping city checkbox again deselects its captured-here selection")
+        capturedModel.toggleAllInGroup(beijing)
+        try expect(capturedModel.selectedAssetCount == 2 && capturedModel.canArchive,
+                   "explicit select-whole-city button includes needs-review items")
 
         let stillModel = makeSyntheticModel(destination: destination)
         await Task.yield()

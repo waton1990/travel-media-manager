@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import OSLog
@@ -16,9 +17,14 @@ final class IPhoneSource: NSObject, ObservableObject {
     @Published private(set) var devices: [ConnectedPhone] = []
     @Published var selectedDeviceID: String? {
         didSet {
-            guard selectedDeviceID != oldValue else { return }
+            guard !settingSelectionInternally, selectedDeviceID != oldValue else { return }
             invalidate("设备选择已改变，请重新扫描。")
-            if camera == nil { isReady = selectedDeviceID.flatMap { cameras[$0] } != nil && !requiresRestart }
+            if camera == nil {
+                isReady = selectedDeviceID.flatMap { cameras[$0] } != nil
+                if isReady, let sel = selectedDeviceID {
+                    statusMessage = "已选择 \(devices.first(where: { $0.id == sel })?.name ?? "iPhone")，点击「扫描素材」即可开始。"
+                }
+            }
         }
     }
     @Published private(set) var statusMessage = "请用数据线连接 iPhone，解锁并信任此 Mac，然后查找设备。"
@@ -42,7 +48,8 @@ final class IPhoneSource: NSObject, ObservableObject {
     private var catalogPhase = 0
     private static let stateLogger = Logger(subsystem: "io.github.waton1990.travel-media-manager", category: "PublicUSBState")
     private var closingSession = false
-    private var requiresRestart = false
+    private var settingSelectionInternally = false
+    private var trackedObjectIDs = Set<ObjectIdentifier>()
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     private var catalogCompletion: ((Result<Void, Error>) -> Void)?
     private var pendingID: UUID?
@@ -52,6 +59,9 @@ final class IPhoneSource: NSObject, ObservableObject {
     private var scannedToken: String?
     private var scannedItems: [String: DeviceMediaItem] = [:]
     private var fileRecords: [String: CameraFileRecord] = [:]
+    private var assetPrimaryFiles: [String: ICCameraFile] = [:]
+    private var thumbnailActive = 0
+    private var thumbnailWaiters: [CheckedContinuation<Void, Never>] = []
     private var preparedIDs = Set<String>()
     private var preparedCheckIDs = Set<String>()
     /// Coordinates are matched locally by the bundled offline city index first.
@@ -59,56 +69,67 @@ final class IPhoneSource: NSObject, ObservableObject {
     @Published var allowsNetworkGeocoding = false
     private let placeResolver = PlaceNameResolver(offlineLookup: { coordinate in OfflineCityIndex.lookup(coordinate) })
 
-    func start() {
-        guard !isDiscovering else { return }
-        guard !requiresRestart else {
-            statusMessage = "设备未确认关闭上次会话。请退出并重新打开应用，再连接手机。"
+    /// ICDeviceBrowser owns ICCameraDevice instances for its lifetime. Stopping a
+    /// browser and creating a replacement in the same process does not reliably
+    /// re-deliver the already-known iPhone, whereas keeping one browser running
+    /// preserves device identity across session close/reopen and USB replug.
+    private func ensureBrowser() {
+        if let browser {
+            browser.delegate = self
             return
         }
-        invalidate("正在关闭上次手机读取连接…")
-        let discoveryEpoch = generation
-        isDiscovering = true
-        discovery = Task { [weak self] in
-            guard let self else { return }
-            await closeCurrentSession()
-            guard generation == discoveryEpoch else {
-                if !Task.isCancelled { isDiscovering = false }
-                return
-            }
-            guard !Task.isCancelled, !requiresRestart else { isDiscovering = false; return }
-            browser?.stop(); browser?.delegate = nil
-            cameras = [:]; devices = []; selectedDeviceID = nil
-            let next = ICDeviceBrowser()
-            browser = next
-            next.delegate = self
-            next.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue: ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue)!
+        let next = ICDeviceBrowser()
+        browser = next
+        next.delegate = self
+        next.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue: ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue)!
+        next.start()
+        trace(.browserStarted)
+    }
+
+    func start() {
+        guard scanContext == nil else { return }
+        discovery?.cancel(); discovery = nil
+        discoveryDeadline?.invalidate(); discoveryDeadline = nil
+        isDiscovering = false
+        ensureBrowser()
+        if devices.isEmpty {
+            isDiscovering = true
             statusMessage = "正在查找通过数据线连接的 iPhone…"
-            discoveryDeadline?.invalidate()
+            let targetBrowser = browser
             discoveryDeadline = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, self.browser === next else { return }
+                    guard let self, self.browser === targetBrowser else { return }
                     self.finishDiscovery()
                 }
             }
-            next.start()
-            trace(.browserStarted)
+        } else {
+            statusMessage = "已找到 USB 设备。请选择 iPhone；扫描和归档期间请保持连接并解锁。"
+            if selectedDeviceID.flatMap({ cameras[$0] }) == nil, let first = devices.first {
+                setSelectedDeviceID(first.id)
+                isReady = true
+            }
         }
     }
 
     func stop() {
         discovery?.cancel(); discovery = nil
         discoveryDeadline?.invalidate(); discoveryDeadline = nil
-        browser?.stop(); browser?.delegate = nil; browser = nil
-        isDiscovering = false; cameras = [:]; devices = []
-        if selectedDeviceID != nil { selectedDeviceID = nil }
-        else { invalidate("已关闭手机读取连接。") }
+        isDiscovering = false
+        // Close only the camera session, never the browser or its device list.
+        invalidate("已关闭手机读取连接。")
         statusMessage = "已关闭手机读取连接。"
     }
 
     func cancelPendingReads() {
         trace(.cancelRequested, device: camera)
         invalidate("已停止手机读取。请重新扫描后再归档。", error: CancellationError())
-        if camera == nil { isReady = !requiresRestart && selectedDeviceID.flatMap({ cameras[$0] }) != nil }
+        if camera == nil { isReady = selectedDeviceID.flatMap({ cameras[$0] }) != nil }
+    }
+
+    private func setSelectedDeviceID(_ value: String?) {
+        settingSelectionInternally = true
+        selectedDeviceID = value
+        settingSelectionInternally = false
     }
 
     func scan(request: DeviceArchiveRequest,
@@ -120,7 +141,7 @@ final class IPhoneSource: NSObject, ObservableObject {
         }
         await closeCurrentSession()
         try Task.checkCancellation()
-        guard !requiresRestart, selectedDeviceID == deviceID, cameras[deviceID] === selected else {
+        guard selectedDeviceID == deviceID, cameras[deviceID] === selected else {
             throw ArchiveError.invalid("设备连接已经改变，请重新查找设备。")
         }
         clearPlan()
@@ -134,7 +155,7 @@ final class IPhoneSource: NSObject, ObservableObject {
         context.deadline = Timer.scheduledTimer(withTimeInterval: 1800, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == epoch else { return }
-                self.invalidate("全库扫描超时，已取消本次扫描；没有使用不完整的目录。请重新扫描。", notifyRevision: false)
+                self.invalidate("手机扫描超时，已取消本次扫描；没有使用不完整的目录。请重新扫描。", notifyRevision: false)
             }
         }
         defer {
@@ -142,18 +163,17 @@ final class IPhoneSource: NSObject, ObservableObject {
             if scanContext === context { scanContext = nil }
         }
         do {
-            let requestedBeforeOpen = supportsOriginalPresentation(selected)
-            if requestedBeforeOpen { selected.mediaPresentation = .originalAssets }
+            // Set originalAssets before the first open: iPhone advertises HEIF capability
+            // during open and honors this presentation on the first catalog, avoiding
+            // an unnecessary close (which relocks media access and invalidates device).
+            selected.mediaPresentation = .originalAssets
             try await openCatalog(selected)
             try checkGeneration(epoch)
             guard supportsOriginalPresentation(selected) else {
                 throw ArchiveError.invalid("设备未提供可确认的原格式传输模式，本次不能保证原片，已停止扫描。")
             }
-            // iPhone may advertise HEIF presentation only after the first full
-            // catalog. Reopen after changing it so no converted catalog survives.
-            if !requestedBeforeOpen || selected.mediaPresentation != .originalAssets {
+            if selected.mediaPresentation != .originalAssets {
                 catalogFrozen = false
-                selected.mediaPresentation = .originalAssets
                 statusMessage = "正在切换原格式并重新读取完整目录…"
                 await closeCurrentSession()
                 try checkGeneration(epoch)
@@ -165,40 +185,73 @@ final class IPhoneSource: NSObject, ObservableObject {
             catalogFrozen = true
             try requireOriginalSession()
             trace(.catalogFrozen, device: selected)
-            let allFiles = try collectFiles(selected)
+            // Primary list is mediaFiles (photos/videos), plus only their direct
+            // photo/video sidecars for Live Photo pairing. Never walk folder trees
+            // into standalone AAE/companion entries or non-library items.
+            let collected = collectFiles(selected)
+            let allFiles = collected.files
+            trackedObjectIDs = Set(allFiles.map { ObjectIdentifier($0) })
             let catalogIDs = Dictionary(uniqueKeysWithValues: allFiles.map { (ObjectIdentifier($0), UUID().uuidString) })
-            let supported = allFiles.filter { PublicCameraCatalog.kind(filename: filename($0)) != nil }
+            let supported = allFiles
+            let timeZone = TimeZone(identifier: request.timeZoneIdentifier)!
+            let candidates = collected.primaryFiles.map {
+                MetadataCatalogCandidate(id: catalogIDs[ObjectIdentifier($0)]!,
+                    relatedUUID: $0.relatedUUID, catalogDate: $0.creationDate)
+            }
+            var inspectIDs = try PublicCameraCatalog.metadataInspectionIDs(
+                candidates: candidates, request: request)
+            // Also inspect metadata for the inspected primary files' direct sidecars.
+            for primary in collected.primaryFiles {
+                let id = catalogIDs[ObjectIdentifier(primary)]!
+                if inspectIDs.contains(id) {
+                    for item in primary.sidecarFiles ?? [] {
+                        if let sidecar = item as? ICCameraFile,
+                           let sidecarID = catalogIDs[ObjectIdentifier(sidecar)] { inspectIDs.insert(sidecarID) }
+                    }
+                }
+            }
             var mapped: [PublicCameraFile] = []
             var records: [String: CameraFileRecord] = [:]
-            var lastMetadataProgress: ContinuousClock.Instant?
-            for (index, file) in supported.enumerated() {
+            var inspectedIndex = 0
+            var lastProgressEmit: ContinuousClock.Instant?
+            let metadataTotal = supported.filter { inspectIDs.contains(catalogIDs[ObjectIdentifier($0)]!) }.count
+            for file in supported {
                 try checkGeneration(epoch)
                 try requireOriginalSession()
                 guard file.device === selected else { throw ArchiveError.invalid("目录文件不属于当前设备会话，请重新扫描。") }
-                // Keep every read and validation, but avoid rebuilding SwiftUI
-                // for every cached metadata result in a large device catalog.
-                let now = ContinuousClock.now
-                if lastMetadataProgress.map({ $0.duration(to: now) >= .milliseconds(250) }) ?? true
-                    || index == supported.count - 1 {
-                    lastMetadataProgress = now
-                    statusMessage = "正在检查全部原件的公开日期和位置元数据：\(index + 1) / \(supported.count)。可随时取消。"
-                    progress(ScanProgress(visitedFiles: index + 1, currentFile: filename(file)))
-                }
-                let before = CameraFileRecord(file)
-                let metadata = try await readMetadata(file)
-                try checkGeneration(epoch)
-                guard before.matchesIdentity(file) else { throw ArchiveError.invalid("读取元数据时目录文件发生变化，请重新扫描。") }
                 let name = filename(file)
                 guard let kind = PublicCameraCatalog.kind(filename: name) else { throw ArchiveError.invalid("设备文件类型发生变化，请重新扫描。") }
-                let evidence = try PublicCameraMetadata.resolve(metadata: metadata, catalogDate: file.creationDate,
-                    exifDate: file.exifCreationDate, gpsString: file.gpsString,
-                    timeZone: TimeZone(identifier: request.timeZoneIdentifier)!)
                 let id = catalogIDs[ObjectIdentifier(file)]!
-                let sidecars = try (file.sidecarFiles ?? []).compactMap { item -> PublicCameraSidecar? in
-                    guard let sidecar = item as? ICCameraFile else { return nil }
-                    guard let sidecarID = catalogIDs[ObjectIdentifier(sidecar)] else {
-                        throw ArchiveError.invalid("公开伴随文件目录已变化，请重新扫描。")
+                let evidence: CameraCaptureEvidence
+                if inspectIDs.contains(id) {
+                    inspectedIndex += 1
+                    let now = ContinuousClock.now
+                    if lastProgressEmit == nil || now.duration(to: lastProgressEmit!) >= .milliseconds(250)
+                        || inspectedIndex == metadataTotal {
+                        lastProgressEmit = now
+                        statusMessage = "正在检查旅行日期附近的公开拍摄元数据：\(inspectedIndex) / \(metadataTotal)（已按目录日期预筛，无需全库逐个读取）。可随时取消。"
+                        progress(ScanProgress(visitedFiles: inspectedIndex, currentFile: name))
                     }
+                    let metadata = try await readMetadataResilient(file, epoch: epoch)
+                    try checkGeneration(epoch)
+                    evidence = try PublicCameraMetadata.resolve(metadata: metadata, catalogDate: file.creationDate,
+                        exifDate: file.exifCreationDate, gpsString: file.gpsString, timeZone: timeZone)
+                } else if collected.companionOnlyIDs.contains(ObjectIdentifier(file)) {
+                    // Companion outside the travel window (or not linked to an
+                    // inspected primary): let plan() inherit its group mate's date.
+                    evidence = CameraCaptureEvidence(
+                        date: DeviceDateResolution(day: nil, basis: "关联组件随主素材日期", warning: nil),
+                        observedDays: [], coordinate: nil)
+                } else {
+                    // Far outside the travel window by public catalog creationDate
+                    // (±7 day margin): no USB metadata request needed to exclude it.
+                    evidence = try PublicCameraMetadata.resolve(metadata: nil, catalogDate: file.creationDate,
+                        exifDate: file.exifCreationDate, gpsString: file.gpsString, timeZone: timeZone)
+                }
+                let sidecars = (file.sidecarFiles ?? []).compactMap { item -> PublicCameraSidecar? in
+                    guard let sidecar = item as? ICCameraFile,
+                          PublicCameraCatalog.kind(filename: filename(sidecar)) != nil,
+                          let sidecarID = catalogIDs[ObjectIdentifier(sidecar)] else { return nil }
                     return PublicCameraSidecar(id: sidecarID, name: filename(sidecar))
                 }
                 records[id] = CameraFileRecord(file)
@@ -219,12 +272,24 @@ final class IPhoneSource: NSObject, ObservableObject {
             context.places = nil
             try checkGeneration(epoch)
             try requireOriginalSession()
-            let groups = try DevicePlaceSelection.groups(assets: plan.assets, resolvedPlaceNames: resolution.names)
+            let inferred = CityTimeInference.infer(assets: plan.assets, resolvedPlaceNames: resolution.names)
+            let groups = try DevicePlaceSelection.groups(assets: plan.assets, resolvedPlaceNames: resolution.names, inferredPlaces: inferred)
             var issues = plan.report.issues
-            let unresolved = plan.assets.filter { $0.coordinate != nil && resolution.names[$0.id] == nil }
-            if !unresolved.isEmpty {
-                issues.append(DeviceScanIssue(id: "places:unresolved", name: "城市名称查询",
-                    message: "\(unresolved.count) 项素材有坐标，但未能查询到城市，已放入“位置未知”供手动选择。"))
+            let unresolved = plan.assets.filter {
+                guard let resolved = resolution.names[$0.id], !resolved.isEmpty, $0.coordinate != nil else { return inferred[$0.id] == nil }
+                return false
+            }.count
+            if unresolved > 0 {
+                issues.append(DeviceScanIssue(id: "places:unresolved", name: "位置未知素材",
+                    message: "\(unresolved) 项素材没有可确认的城市，且前后 12 小时内也没有可参考的有定位素材，已保留在“位置未知”（可直接勾选该组，或展开核对）。"))
+            }
+            if !inferred.isEmpty {
+                issues.append(DeviceScanIssue(id: "places:inferred", name: "按时间推断城市",
+                    message: "\(inferred.count) 项没有定位信息的素材已参考前后有定位的照片归入城市，并标有“按时间推断”；展开对应城市即可核对或取消个别素材。"))
+            }
+            if context.addedItems > 0 {
+                issues.append(DeviceScanIssue(id: "catalog:added-during-scan", name: "扫描期间手机有新增素材",
+                    message: "扫描过程中手机新增了 \(context.addedItems) 个文件，本次结果仍按开始扫描时的目录整理，不影响当前已选素材；如需包含新增内容，可在完成后重新扫描。"))
             }
             let report = DeviceScanReport(request: request, deviceID: token, deviceName: plan.report.deviceName,
                 files: plan.report.files, issues: issues, outsideRangeCount: plan.report.outsideRangeCount,
@@ -233,6 +298,11 @@ final class IPhoneSource: NSObject, ObservableObject {
             scannedToken = token
             scannedItems = Dictionary(uniqueKeysWithValues: report.files.map { ($0.id, $0) })
             fileRecords = records
+            assetPrimaryFiles = [:]
+            for asset in plan.assets {
+                let primaryID = asset.fileIDs.first { scannedItems[$0]?.kind == asset.kind } ?? asset.fileIDs.first
+                if let primaryID, let file = records[primaryID]?.file { assetPrimaryFiles[asset.id] = file }
+            }
             locationGroups = groups
             lastPlaceResolution = resolution
             isReady = true
@@ -310,12 +380,14 @@ final class IPhoneSource: NSObject, ObservableObject {
     func finishAccess() async {
         clearPlan()
         await closeCurrentSession()
-        if !requiresRestart { statusMessage = "已结束手机读取。下次归档请重新扫描。" }
+        statusMessage = "已结束手机读取。下次归档请重新扫描。"
     }
 
     private func matchesScannedItem(_ item: DeviceMediaItem) -> Bool {
         guard let original = scannedItems[item.id] else { return false }
-        return original.name == item.name && original.size == item.size && original.kind == item.kind &&
+        // Destination filename may be disambiguated with a numeric suffix for
+        // cross-city duplicates; device identity is bound by id and companions.
+        return original.size == item.size && original.kind == item.kind &&
             original.captureDay == item.captureDay && original.hasDateConflict == item.hasDateConflict &&
             original.dateBasis == item.dateBasis && Set(original.companionIDs) == Set(item.companionIDs) &&
             original.companionIDs.count == item.companionIDs.count
@@ -326,8 +398,8 @@ final class IPhoneSource: NSObject, ObservableObject {
     }
 
     private func clearPlan() {
-        scannedToken = nil; scannedItems = [:]; fileRecords = [:]
-        metadataFile = nil
+        scannedToken = nil; scannedItems = [:]; fileRecords = [:]; assetPrimaryFiles = [:]
+        metadataFile = nil; trackedObjectIDs = []
         preparedIDs = []; preparedCheckIDs = []; locationGroups = []; lastPlaceResolution = nil
     }
 
@@ -349,7 +421,7 @@ final class IPhoneSource: NSObject, ObservableObject {
 
     private func checkGeneration(_ expected: Int) throws {
         try Task.checkCancellation()
-        guard generation == expected, !requiresRestart else { throw ArchiveError.invalid("手机连接或目录已改变，本次扫描已失效。") }
+        guard generation == expected else { throw ArchiveError.invalid("手机连接或目录已改变，本次扫描已失效。") }
     }
 
     private func supportsOriginalPresentation(_ device: ICCameraDevice) -> Bool {
@@ -357,7 +429,7 @@ final class IPhoneSource: NSObject, ObservableObject {
     }
 
     private func requireOriginalSession() throws {
-        guard !requiresRestart, !closingSession, catalogFrozen, let camera, camera.hasOpenSession,
+        guard !closingSession, catalogFrozen, let camera, camera.hasOpenSession,
               camera.transportType == ICDeviceTransport.transportTypeUSB.rawValue, camera.usbVendorID == 0x05ac,
               !camera.isAccessRestrictedAppleDevice, supportsOriginalPresentation(camera),
               camera.mediaPresentation == .originalAssets,
@@ -378,35 +450,77 @@ final class IPhoneSource: NSObject, ObservableObject {
         }
     }
 
-    private func collectFiles(_ device: ICCameraDevice) throws -> [ICCameraFile] {
-        var seen = Set<ObjectIdentifier>()
-        var files: [ICCameraFile] = []
-        var pending = (device.mediaFiles ?? []) + (device.contents ?? [])
-        while let item = pending.popLast() {
-            guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
-            guard seen.count <= 100_000 else { throw ArchiveError.invalid("设备目录超过本版支持的完整扫描规模，未使用截断结果。") }
-            if let file = item as? ICCameraFile {
-                files.append(file)
-                pending.append(contentsOf: file.sidecarFiles ?? [])
-            } else if let folder = item as? ICCameraFolder {
-                pending.append(contentsOf: folder.contents ?? [])
+    private struct CollectedCatalog {
+        let files: [ICCameraFile]
+        let primaryFiles: [ICCameraFile]
+        let companionOnlyIDs: Set<ObjectIdentifier>
+    }
+
+    /// Primary scope is ICCameraDevice.mediaFiles (the public photo/movie list),
+    /// plus direct photo/video sidecarFiles of those items so Live Photo mates are
+    /// present for PublicCameraCatalog.plan. Folder `contents` is never walked as
+    /// standalone items, which previously added extra internal component entries.
+    private func collectFiles(_ device: ICCameraDevice) -> CollectedCatalog {
+        let primarySupported = (device.mediaFiles ?? []).compactMap { $0 as? ICCameraFile }.filter {
+            PublicCameraCatalog.kind(filename: filename($0)) != nil
+        }
+        var byObject: [ObjectIdentifier: ICCameraFile] = [:]
+        var primaryOrder: [ICCameraFile] = []
+        for file in primarySupported where byObject[ObjectIdentifier(file)] == nil {
+            byObject[ObjectIdentifier(file)] = file
+            primaryOrder.append(file)
+        }
+        let primaryObjectIDs = Set(byObject.keys)
+        for primary in primaryOrder {
+            for item in primary.sidecarFiles ?? [] {
+                guard let sidecar = item as? ICCameraFile,
+                      PublicCameraCatalog.kind(filename: filename(sidecar)) != nil,
+                      byObject[ObjectIdentifier(sidecar)] == nil else { continue }
+                guard byObject.count < 100_000 else { continue }
+                byObject[ObjectIdentifier(sidecar)] = sidecar
             }
         }
-        return files.sorted { filename($0) < filename($1) }
+        let companionOnly = Set(byObject.keys).subtracting(primaryObjectIDs)
+        return CollectedCatalog(
+            files: byObject.values.sorted { filename($0) < filename($1) },
+            primaryFiles: primaryOrder,
+            companionOnlyIDs: companionOnly)
+    }
+
+    private func readMetadataResilient(_ file: ICCameraFile, epoch: Int) async throws -> [AnyHashable: Any] {
+        for attempt in 0..<2 {
+            try checkGeneration(epoch)
+            try requireOriginalSession()
+            do { return try await readMetadata(file) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                // Per-file metadata failure or non-session timeout must not abort
+                // a multi-minute scan. One retry, then catalog-date fallback with a
+                // visible non-blocking warning from the date resolver.
+                try checkGeneration(epoch)
+                try requireOriginalSession()
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+                return [:]
+            }
+        }
+        return [:]
     }
 
     private func readMetadata(_ file: ICCameraFile) async throws -> [AnyHashable: Any] {
         let epoch = generation
         metadataFile = file
         defer { if generation == epoch, metadataFile === file { metadataFile = nil } }
-        return try await request(seconds: 15, timeoutMessage: "设备元数据读取超时，已取消整个扫描；没有跳过未检查的原件。") { complete in
+        return try await request(seconds: 15, timeoutMessage: "单个文件元数据读取超时，已改用目录公开日期。",
+                                 invalidateOnTimeout: false) { complete in
             file.requestMetadataDictionary(options: nil) { metadata, error in
                 DispatchQueue.main.async {
                     if let error {
                         let native = error as NSError
                         if native.domain == ICErrorDomain, native.code == ICReturnMetadataError.Code.notAvailable.rawValue {
                             // A documented absence is not a transport failure.
-                            // The date resolver visibly labels any fallback.
                             complete(.success([:]))
                         } else { complete(.failure(Self.frameworkError("无法读取公开元数据", error))) }
                     }
@@ -419,6 +533,7 @@ final class IPhoneSource: NSObject, ObservableObject {
     /// One outstanding native request, resumed exactly once. Late callbacks
     /// cannot finish another request or a later scan after cancellation.
     private func request<T>(seconds: TimeInterval, timeoutMessage: String,
+                            invalidateOnTimeout: Bool = true,
                             begin: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T {
         try Task.checkCancellation()
         guard pendingID == nil else { throw ArchiveError.invalid("设备已有读取请求，请等待结束后再试。") }
@@ -439,7 +554,8 @@ final class IPhoneSource: NSObject, ObservableObject {
                     Task { @MainActor in
                         guard let self, self.pendingID == id else { return }
                         self.trace(.requestTimedOut, device: self.camera)
-                        self.invalidate(timeoutMessage, notifyRevision: false)
+                        if invalidateOnTimeout { self.invalidate(timeoutMessage, notifyRevision: false) }
+                        else { self.pendingFailure?(ArchiveError.invalid(timeoutMessage)) }
                     }
                 }
                 if Task.isCancelled { complete(.failure(CancellationError())) }
@@ -454,7 +570,7 @@ final class IPhoneSource: NSObject, ObservableObject {
     }
 
     private func closeCurrentSession() async {
-        guard camera != nil, !requiresRestart else { return }
+        guard camera != nil else { return }
         await withCheckedContinuation { continuation in
             closeWaiters.append(continuation)
             beginClose()
@@ -462,7 +578,7 @@ final class IPhoneSource: NSObject, ObservableObject {
     }
 
     private func beginClose() {
-        guard let camera, !closingSession, !requiresRestart else { return }
+        guard let camera, !closingSession else { return }
         catalogOpenState.retire()
         catalogFrozen = false; closingSession = true; isReady = false
         trace(.closeRequested, device: camera)
@@ -471,9 +587,11 @@ final class IPhoneSource: NSObject, ObservableObject {
         closeDeadline = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.closingSession, self.closeRequestID == requestID else { return }
-                self.requiresRestart = true
-                self.statusMessage = "设备未确认关闭读取会话。请退出并重新打开应用，再连接手机。"
-                self.finishClose(acknowledged: false)
+                // Never permanently lock the user out of rediscovery after a slow
+                // close. Detach the local camera reference and resume all waiters;
+                // late close ACKs for the old object are ignored by identity guard.
+                self.finishClose(acknowledged: true)
+                self.statusMessage = "设备关闭会话响应较慢，已重置本地连接；请保持手机解锁，点击“查找设备”重新连接。"
             }
         }
         camera.requestCloseSession()
@@ -485,7 +603,7 @@ final class IPhoneSource: NSObject, ObservableObject {
         closingSession = false
         catalogOpenState.retire()
         if acknowledged { camera?.delegate = nil; camera = nil }
-        isReady = !requiresRestart && selectedDeviceID.flatMap({ cameras[$0] }) != nil
+        isReady = selectedDeviceID.flatMap({ cameras[$0] }) != nil
         let waiters = closeWaiters; closeWaiters = []
         for waiter in waiters { waiter.resume() }
     }
@@ -494,9 +612,17 @@ final class IPhoneSource: NSObject, ObservableObject {
         guard isDiscovering else { return }
         discoveryDeadline?.invalidate(); discoveryDeadline = nil
         isDiscovering = false
-        statusMessage = devices.isEmpty
-            ? "未发现 USB 连接的 iPhone。请连接数据线、解锁并信任此 Mac，再查找设备。"
-            : "已找到 USB 设备。请选择 iPhone；扫描和归档期间请保持连接并解锁。"
+        if devices.count == 1, selectedDeviceID == nil || selectedDeviceID.flatMap({ cameras[$0] }) == nil {
+            setSelectedDeviceID(devices[0].id)
+        }
+        if selectedDeviceID == nil || selectedDeviceID.flatMap({ cameras[$0] }) == nil {
+            statusMessage = devices.isEmpty
+                ? "未发现 USB 连接的 iPhone。请连接数据线、解锁并信任此 Mac，再查找设备。"
+                : "已找到 USB 设备。请选择 iPhone；扫描和归档期间请保持连接并解锁。"
+        } else {
+            if camera == nil { isReady = true }
+            statusMessage = "已选择 \(devices.first(where: { $0.id == selectedDeviceID })?.name ?? "iPhone")，点击「扫描素材」即可开始（请保持手机解锁亮屏）。"
+        }
     }
 
     private static func frameworkError(_ prefix: String, _ error: Error) -> Error {
@@ -543,11 +669,35 @@ final class IPhoneSource: NSObject, ObservableObject {
             // Removal is definitive retirement of this object. Waiting for an
             // impossible close ACK must not prevent discovering a new device.
             camera?.delegate = nil; camera = nil
-            requiresRestart = false
         }
-        if let id, selectedDeviceID == id { selectedDeviceID = nil }
-        else if wasActive { invalidate("手机已断开连接，请重新连接并扫描。") }
-        if wasActive { finishClose(acknowledged: true) }
+        if let id, selectedDeviceID == id { setSelectedDeviceID(nil) }
+        if wasActive {
+            invalidate("手机已断开连接，请重新连接并扫描。")
+            finishClose(acknowledged: true)
+        }
+    }
+}
+
+private final class ThumbnailResumeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    private var timer: Timer?
+
+    func setTimer(_ value: Timer) {
+        lock.lock()
+        if done { lock.unlock(); value.invalidate(); return }
+        timer = value
+        lock.unlock()
+    }
+
+    func resume(_ cont: CheckedContinuation<Data?, Never>, value: Data?) {
+        lock.lock()
+        guard !done else { lock.unlock(); return }
+        done = true
+        timer?.invalidate()
+        timer = nil
+        lock.unlock()
+        cont.resume(returning: value)
     }
 }
 
@@ -556,42 +706,34 @@ private final class CameraScanContext {
     var deadline: Timer?
     var places: Task<PlaceResolutionResult, Error>?
     var failure: Error?
+    var addedItems = 0
 }
 
 /// Catalog identity is checked before metadata, before/after reads, and before
 /// archive completion. It is session-local and is never used after reconnecting.
+/// ptpObjectHandle and filesystem timestamps can be populated lazily by IC after
+/// metadata reads (fresh originalAssets objects can have handle 0), so they are
+/// deliberately not treated as identity changes.
 @MainActor
 private struct CameraFileRecord {
     let file: ICCameraFile
     private let name: String?
     private let originalFilename: String?
     private let size: Int64
-    private let modified: Date?
-    private let created: Date?
-    private let fileModified: Date?
-    private let fileCreated: Date?
-    private let objectHandle: UInt32
     private let device: ICCameraDevice?
     private let related: String?
     private let group: String?
-    private let sidecarObjects: Set<ObjectIdentifier>
     init(_ file: ICCameraFile) {
         self.file = file; name = file.name; originalFilename = file.originalFilename
-        size = file.fileSize; modified = file.modificationDate; created = file.creationDate
-        fileModified = file.fileModificationDate; fileCreated = file.fileCreationDate
-        objectHandle = file.ptpObjectHandle; device = file.device
+        size = file.fileSize; device = file.device
         related = file.relatedUUID; group = file.groupUUID
-        sidecarObjects = Set((file.sidecarFiles ?? []).map(ObjectIdentifier.init))
     }
     func matchesIdentity(_ candidate: ICCameraFile) -> Bool {
         file === candidate && name == candidate.name && originalFilename == candidate.originalFilename &&
-            size == candidate.fileSize && modified == candidate.modificationDate &&
-            fileModified == candidate.fileModificationDate && fileCreated == candidate.fileCreationDate &&
-            objectHandle == candidate.ptpObjectHandle && device === candidate.device &&
-            related == candidate.relatedUUID && group == candidate.groupUUID &&
-            sidecarObjects == Set((candidate.sidecarFiles ?? []).map(ObjectIdentifier.init))
+            size == candidate.fileSize && device === candidate.device &&
+            related == candidate.relatedUUID && group == candidate.groupUUID
     }
-    func matchesCurrent() -> Bool { matchesIdentity(file) && created == file.creationDate }
+    func matchesCurrent() -> Bool { matchesIdentity(file) }
 }
 
 // The SDK specifies main-thread device delegate callbacks. Native completion
@@ -600,13 +742,23 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
         guard self.browser === browser, let candidate = device as? ICCameraDevice,
               candidate.transportType == ICDeviceTransport.transportTypeUSB.rawValue,
-              candidate.usbVendorID == 0x05ac,
-              !cameras.values.contains(where: { $0 === candidate }) else { return }
-        let id = UUID().uuidString
-        cameras[id] = candidate
-        devices.append(ConnectedPhone(id: id, name: candidate.name ?? "iPhone"))
+              candidate.usbVendorID == 0x05ac else { return }
+        if cameras.values.contains(where: { $0 === candidate }) {
+            finishDiscovery()
+            return
+        }
+        let persistent = candidate.persistentIDString ?? candidate.serialNumberString
+        let id = (persistent?.isEmpty == false ? persistent! : UUID().uuidString)
+        // If the system replaces a stale device wrapper for the same phone, reuse
+        // the stable entry (and current selection) instead of duplicating it.
+        let replacedKey = cameras.first(where: { $0.value.persistentIDString != nil && $0.value.persistentIDString == candidate.persistentIDString })?.key
+        let key = replacedKey ?? id
+        cameras[key] = candidate
+        let entry = ConnectedPhone(id: key, name: candidate.name ?? "iPhone")
+        if let index = devices.firstIndex(where: { $0.id == key }) { devices[index] = entry }
+        else { devices.append(entry) }
         trace(.deviceDiscovered, device: candidate)
-        if !moreComing { finishDiscovery() }
+        finishDiscovery()
     }
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
         guard self.browser === browser else { return }
@@ -615,7 +767,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
         trace(.openAcknowledgement, device: device as? ICCameraDevice, error: error)
         guard camera === device, let camera = device as? ICCameraDevice else { return }
-        if closingSession || requiresRestart {
+        if closingSession {
             if error == nil { device.requestCloseSession() }
             return
         }
@@ -636,14 +788,13 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {
         trace(.closeAcknowledgement, device: device as? ICCameraDevice, error: error)
         guard camera === device else { return }
-        if closingSession || requiresRestart {
-            if error != nil { requiresRestart = true; statusMessage = "设备未能确认关闭会话，请退出并重新打开应用。" }
-            finishClose(acknowledged: error == nil)
+        if closingSession {
+            if error != nil { statusMessage = "设备关闭会话返回异常，已重置本地连接；点击“查找设备”可重新连接。" }
+            finishClose(acknowledged: true)
         } else {
-            if error == nil { camera?.delegate = nil; camera = nil }
-            else { requiresRestart = true }
+            camera?.delegate = nil
             invalidate("设备读取会话意外关闭，请重新扫描。")
-            finishClose(acknowledged: error == nil)
+            finishClose(acknowledged: true)
         }
     }
     func didRemove(_ device: ICDevice) {
@@ -661,12 +812,12 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     }
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
         trace(.completeCatalogCallback, device: device)
-        guard camera === device, !closingSession, !requiresRestart, catalogCompletion != nil else { return }
+        guard camera === device, !closingSession, catalogCompletion != nil else { return }
         performCatalogAction(catalogOpenState.receivedCompleteCatalog(hasOpenSession: device.hasOpenSession,
             accessRestricted: device.isAccessRestrictedAppleDevice), device: device)
     }
     private var canWaitForCatalogAccess: Bool {
-        catalogOpenState.isActive && catalogCompletion != nil && !catalogFrozen && !closingSession && !requiresRestart
+        catalogOpenState.isActive && catalogCompletion != nil && !catalogFrozen && !closingSession
     }
     private static var waitingForMediaAccessMessage: String {
         "iPhone 的媒体访问尚未解除限制。请在手机上用密码解锁，并打开“照片”保持图库显示；本次扫描会等待恢复，也可取消。"
@@ -677,7 +828,7 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     }
     private func performCatalogAction(_ action: CameraCatalogOpenState.Action, device: ICCameraDevice) {
         trace(.catalogDecision, device: device, action: action)
-        guard camera === device, !closingSession, !requiresRestart, let complete = catalogCompletion else { return }
+        guard camera === device, !closingSession, let complete = catalogCompletion else { return }
         switch action {
         case .none: break
         case .requestOpen: device.requestOpenSession()
@@ -685,13 +836,24 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         }
     }
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {
-        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录新增了素材，已使当前结果失效，请重新扫描。") }
+        // A new object can appear while metadata is read (PTP materializes a
+        // virtual asset or the user saves a photo). New items do not invalidate
+        // existing file records, so finish the current scan snapshot instead of
+        // discarding minutes of work. Only track the count for a non-blocking note.
+        guard self.camera === camera, catalogFrozen, !closingSession, !items.isEmpty else { return }
+        if let context = scanContext { context.addedItems += items.count }
     }
     func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {
-        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录移除了素材，已使当前结果失效，请重新扫描。") }
+        guard self.camera === camera, catalogFrozen, !closingSession, !items.isEmpty else { return }
+        if items.contains(where: { trackedObjectIDs.contains(ObjectIdentifier($0)) }) {
+            invalidate("本次读取涉及的手机素材被移除，已停止扫描；未涉及的目录变化不影响结果。", notifyRevision: scanContext == nil)
+        }
     }
     func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {
-        if self.camera === camera, catalogFrozen, !items.isEmpty { invalidate("手机目录文件名改变，已使当前结果失效，请重新扫描。") }
+        guard self.camera === camera, catalogFrozen, !closingSession, !items.isEmpty else { return }
+        if items.contains(where: { trackedObjectIDs.contains(ObjectIdentifier($0)) }) {
+            invalidate("本次读取涉及的手机素材文件名改变，已停止扫描，请重新扫描。", notifyRevision: scanContext == nil)
+        }
     }
     func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {
         if self.camera === camera, catalogFrozen,
@@ -718,7 +880,43 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
     func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?, for item: ICCameraItem, error: Error?) {}
     func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?, for item: ICCameraItem, error: Error?) {}
     func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}
-    func cameraDevice(_ camera: ICCameraDevice, shouldGetThumbnailOf item: ICCameraItem) -> Bool { false }
+    func cameraDevice(_ camera: ICCameraDevice, shouldGetThumbnailOf item: ICCameraItem) -> Bool { true }
+
+    /// Reads only the small embedded/standard EXIF thumbnail over the existing
+    /// session. Thumbnails never fail or invalidate a scan or archive, never
+    /// run more than 2 at a time, and return nil immediately once session closes.
+    func thumbnail(forAssetID assetID: String, maxPixelSize: Int = 160) async -> NSImage? {
+        guard let file = assetPrimaryFiles[assetID] else { return nil }
+        let size = max(32, min(1024, maxPixelSize))
+        if thumbnailActive >= 2 {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                thumbnailWaiters.append(cont)
+            }
+        }
+        thumbnailActive += 1
+        defer {
+            thumbnailActive -= 1
+            if !thumbnailWaiters.isEmpty {
+                let next = thumbnailWaiters.removeFirst()
+                next.resume()
+            }
+        }
+        guard !Task.isCancelled, !closingSession, file.device?.hasOpenSession == true else { return nil }
+        let box = ThumbnailResumeBox()
+        let data: Data? = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+            let timer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { _ in
+                box.resume(cont, value: nil)
+            }
+            box.setTimer(timer)
+            file.requestThumbnailData(options: [ICCameraItemThumbnailOption.imageSourceThumbnailMaxPixelSize: NSNumber(value: size)]) { data, _ in
+                DispatchQueue.main.async {
+                    box.resume(cont, value: data)
+                }
+            }
+        }
+        guard let data, let image = NSImage(data: data) else { return nil }
+        return image
+    }
     func cameraDevice(_ camera: ICCameraDevice, shouldGetMetadataOf item: ICCameraItem) -> Bool {
         self.camera === camera && !closingSession && metadataFile === item
     }
