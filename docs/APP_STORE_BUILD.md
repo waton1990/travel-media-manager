@@ -4,7 +4,7 @@
 
 当前构建配置为 **0.3.4 / build19，macOS 14.0 或更新版本**。在 build16～18 的基础上（扫描范围与会话稳定性、城市直选与同名消歧、无定位时间推断、公开缩略图网格与非标准关联处理），build19 新增：文件夹来源选择后立刻预统计媒体文件数／总大小／被忽略 LRF 数量与空间（纯目录 stat）、`/Volumes` 下其他带 `DCIM`/`DJI` 的相机存储卷提示与一键改选、选择目录默认打开上次来源的上一级目录、复制进度显示已复制 X/Y GB／实时 MB/s／预计剩余时间；断点记录落盘间隔由 8 MB 提高到 256 MB（取消／出错时仍精确保存当前偏移），SHA-256 改用零拷贝视图。界面补充解释 LRF 为 DJI 低清代理视频（非 LUT）并显示忽略数量。这些改动不新增沙盒权限、不恢复旧 USB helper 或内部照片数据库访问、不新增第三方组件；包资源清单与 build15 相同（新增资源仅 `offline-cities.txt`，build15 已列入）。
 
-**2026-12-27 本地离线检查通过 318 项**：核心 162 项、AppModel 90 项、地点解析 29 项、商店打包 37 项；`python3 scripts/check-public-release.py --tracked` 通过（85 个公开源码文件）。release 编译通过。
+**2026-12-27 本地离线检查通过 318 项**：核心 162 项、AppModel 90 项、地点解析 29 项、商店打包 37 项；`python3 scripts/check-public-release.py --tracked` 通过（89 个公开源码文件）。release 编译通过。
 
 **2026-12-27 签名与打包验证**：工作环境不允许在沙盒内嵌套 `sandbox-exec`，`scripts/build-store-app.sh` 无法直接运行；按脚本相同步骤用 `swift build --disable-sandbox --configuration release --product TravelMediaManager` 编译、复制相同资源、以本机 Developer ID Application 身份签名（hardened runtime、安全时间戳、`packaging/store-app.entitlements`），`scripts/verify-store-app.py` 校验通过（本地沙盒候选与 1 个 Mach-O 的签名／权限）。随后用本机 3rd Party Mac Developer Application／Installer 证书与团队 ID 运行 `scripts/package-store-distribution.py`，生成 `0.3.4 / build19` 的 `.pkg` 并通过本地校验（位于临时目录，未写入 `outputs/`，未上传）。这只证明本地结构与签名检查通过，不代表商店审核或沙盒运行时行为已验收。
 
