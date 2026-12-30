@@ -3,6 +3,27 @@ import Combine
 import Foundation
 import TravelArchiveCore
 
+/// Keeps an explicitly acquired folder scope alive for the current selection.
+/// Open-panel grants and the direct-download build may not require an explicit
+/// scope, so a false return is not itself a filesystem permission failure.
+final class SelectedFolderAccess {
+    private let url: URL
+    private let acquired: Bool
+    private let stopAccess: (URL) -> Void
+
+    init(url: URL,
+         startAccess: (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
+         stopAccess: @escaping (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }) {
+        self.url = url
+        self.stopAccess = stopAccess
+        acquired = startAccess(url)
+    }
+
+    deinit {
+        if acquired { stopAccess(url) }
+    }
+}
+
 /// Display-only data. Device items never pretend to have a local file URL or inode.
 struct ArchivePreview {
     struct Issue: Identifiable {
@@ -60,6 +81,15 @@ struct ArchivePreview {
     }
 }
 
+/// Session-revealed folders from recently completed imports, shown in the
+/// sidebar so a dismissed completion panel can still be reopened in Finder.
+struct RecentImport: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let folderName: String
+    let path: String
+    let date: Date
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase { case idle, scanning, ready, archiving, succeeded, failed, cancelled }
@@ -93,6 +123,10 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var livePhotoImportMode: LivePhotoImportMode = .complete
     @Published private(set) var sourceURL: URL?
+    @Published private(set) var sourceInspection: FolderSourceInspection?
+    @Published private(set) var archiveCopySpeedMBps: Double?
+    @Published private(set) var archiveCopiedBytes: Int64 = 0
+    @Published private(set) var archiveTotalCopyBytes: Int64 = 0
     @Published private(set) var destinationURL: URL?
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var preview: ArchivePreview?
@@ -106,6 +140,15 @@ final class AppModel: ObservableObject {
     @Published private(set) var locationGroups: [DevicePlaceGroup] = []
     @Published private(set) var selectedGroupIDs = Set<String>()
     @Published private(set) var selectedUnknownAssetIDs = Set<String>()
+    @Published private(set) var excludedKnownAssetIDs = Set<String>()
+    @Published private(set) var resumeStatus: ArchiveResumeStatus?
+    @Published private(set) var keptResume = false
+    @Published private(set) var recentImports: [RecentImport] = []
+
+    private static let recentImportsKey = "recentImports.v1"
+#if DEBUG
+    var debugThumbnailProvider: ((String) -> NSImage?)?
+#endif
 
     private var plan: ArchivePlan?
     private var fullDeviceReport: DeviceScanReport?
@@ -114,11 +157,22 @@ final class AppModel: ObservableObject {
     private var destinationValidated = false
     private var interruptedReason: String?
     private var phonePlanDeviceID: String?
+    private var phonePlanCatalogRevision: Int?
     private var observers = Set<AnyCancellable>()
+    private var sourceFolderAccess: SelectedFolderAccess?
+    private var destinationFolderAccess: SelectedFolderAccess?
+    private var thumbnailCache: [String: NSImage] = [:]
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: Self.recentImportsKey),
+           let saved = try? JSONDecoder().decode([RecentImport].self, from: data) {
+            recentImports = Array(saved.prefix(6))
+        }
         phone.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         phone.$selectedDeviceID.removeDuplicates().dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.phoneCatalogChanged() }
+        }.store(in: &observers)
+        phone.$catalogRevision.removeDuplicates().dropFirst().sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.phoneCatalogChanged() }
         }.store(in: &observers)
     }
@@ -140,21 +194,62 @@ final class AppModel: ObservableObject {
     }
     private var phonePlanIsCurrent: Bool {
         phonePlanDeviceID != nil && phonePlanDeviceID == phone.selectedDeviceID
+            && phonePlanCatalogRevision == phone.catalogRevision
     }
     var hasDeviceSelection: Bool { fullDeviceReport != nil && sourceKind == .iphone }
     var matchedAssetCount: Int { locationGroups.reduce(0) { $0 + $1.assets.count } }
     var selectedAssetCount: Int { selectedAssets.count }
-    var hasPlaceSelection: Bool { !selectedGroupIDs.isEmpty || !selectedUnknownAssetIDs.isEmpty }
+    var hasPlaceSelection: Bool { !selectedAssets.isEmpty }
+    var capturedHereCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .capturedHere }.count }
+    }
+    var inferredPlaceCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter(\.placeIsInferred).count }
+    }
+    var blockingIssueCount: Int {
+        (preview?.issues ?? []).filter(\.isBlocking).count
+    }
+    /// Short human-readable explanation shown next to a disabled Import button so
+    /// the user never wonders why importing is unavailable.
+    var importBlockedReason: String? {
+        guard !isBusy else { return nil }
+        guard phase == .ready else { return nil }
+        if sourceKind == .iphone, !hasPlaceSelection {
+            return "先在左侧勾选城市或素材"
+        }
+        if (preview?.fileCount ?? 0) == 0 {
+            return "当前选择没有可导入的文件"
+        }
+        if plan == nil || !destinationValidated {
+            return "保存位置不可用，请查看右侧提示"
+        }
+        if preview?.canArchive != true {
+            return blockingIssueCount > 0 ? "有 \(blockingIssueCount) 个问题阻止导入，见右侧提示" : "暂时不能导入，请查看右侧提示"
+        }
+        if sourceKind == .iphone && !phonePlanIsCurrent {
+            return "设备连接已变化，请重新扫描"
+        }
+        if sourceKind == .iphone && (!phone.isReady || phone.isDiscovering) {
+            return phone.isDiscovering ? "正在查找设备，请稍候" : "手机连接已断开，请重新扫描"
+        }
+        return nil
+    }
+    var needsReviewCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .needsReview }.count }
+    }
+    var excludedCount: Int {
+        locationGroups.reduce(0) { $0 + $1.assets.filter { $0.origin.verdict == .excluded }.count }
+    }
     private var selectedAssets: [DeviceTravelAsset] {
         locationGroups.flatMap { group in
             group.isUnknown
                 ? group.assets.filter { selectedUnknownAssetIDs.contains($0.id) }
-                : (selectedGroupIDs.contains(group.id) ? group.assets : [])
+                : (selectedGroupIDs.contains(group.id) ? group.assets.filter { !excludedKnownAssetIDs.contains($0.id) } : [])
         }
     }
     var inputHint: String {
         if hasDeviceSelection {
-            return "已读取所选日期内“由我拍摄”的素材。勾选城市或地区后，查看归档预览。"
+            return "直接在左侧勾选城市卡片即可选择整城素材（无需展开）；没有定位的照片会参考前后有定位素材的拍摄时间归入城市，标有“按时间推断”。"
         }
         do { _ = try makeRequest(); return "准备好后，扫描所选日期内的素材。" }
         catch { return error.localizedDescription }
@@ -165,7 +260,7 @@ final class AppModel: ObservableObject {
         case .idle: return "等待扫描"
         case .scanning: return "扫描中"
         case .ready:
-            if hasDeviceSelection && matchedAssetCount > 0 && !hasPlaceSelection { return "请选择地点" }
+            if hasDeviceSelection && matchedAssetCount > 0 && !hasPlaceSelection { return "请勾选城市" }
             return preview?.fileCount == 0 ? "没有可归档素材" : (canArchive ? "待确认" : "请检查提示")
         case .archiving: return archiveProgress?.stage == .verifying ? "校验中" : (sourceKind == .iphone ? "导入中" : "复制中")
         case .succeeded: return "归档完成"
@@ -174,7 +269,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func findPhones() { guard !isBusy else { return }; phone.start() }
+    func findPhones() {
+        guard !isBusy else { return }
+        // Retire the old plan before discovery publishes a new generation.
+        // Otherwise its delayed observer would cancel the new discovery.
+        invalidatePreview()
+        phone.start()
+    }
 
     func setLivePhotoImportMode(_ mode: LivePhotoImportMode) {
         guard canChangeLivePhotoImportMode, mode != livePhotoImportMode else { return }
@@ -186,8 +287,37 @@ final class AppModel: ObservableObject {
 
     func selectLocation(_ groupID: String, selected: Bool) {
         guard !isBusy, phase == .ready,
-              locationGroups.contains(where: { $0.id == groupID && !$0.isUnknown }) else { return }
+              let group = locationGroups.first(where: { $0.id == groupID && !$0.isUnknown }) else { return }
+        excludedKnownAssetIDs.subtract(group.assets.map(\.id))
         if selected { selectedGroupIDs.insert(groupID) } else { selectedGroupIDs.remove(groupID) }
+        updateDeviceSelection()
+    }
+
+    func isAssetSelected(_ assetID: String, in group: DevicePlaceGroup) -> Bool {
+        group.isUnknown ? selectedUnknownAssetIDs.contains(assetID)
+            : selectedGroupIDs.contains(group.id) && !excludedKnownAssetIDs.contains(assetID)
+    }
+
+    func selectedCount(in group: DevicePlaceGroup) -> Int {
+        group.assets.filter { isAssetSelected($0.id, in: group) }.count
+    }
+
+    func selectKnownAsset(_ assetID: String, in groupID: String, selected: Bool) {
+        guard !isBusy, phase == .ready,
+              let group = locationGroups.first(where: { $0.id == groupID && !$0.isUnknown }),
+              group.assets.contains(where: { $0.id == assetID }) else { return }
+        if selected {
+            if selectedGroupIDs.insert(groupID).inserted {
+                excludedKnownAssetIDs.formUnion(group.assets.map(\.id))
+            }
+            excludedKnownAssetIDs.remove(assetID)
+        } else if selectedGroupIDs.contains(groupID) {
+            excludedKnownAssetIDs.insert(assetID)
+            if group.assets.allSatisfy({ excludedKnownAssetIDs.contains($0.id) }) {
+                selectedGroupIDs.remove(groupID)
+                excludedKnownAssetIDs.subtract(group.assets.map(\.id))
+            }
+        }
         updateDeviceSelection()
     }
 
@@ -195,6 +325,140 @@ final class AppModel: ObservableObject {
         guard !isBusy, phase == .ready,
               locationGroups.contains(where: { $0.isUnknown && $0.assets.contains(where: { $0.id == assetID }) }) else { return }
         if selected { selectedUnknownAssetIDs.insert(assetID) } else { selectedUnknownAssetIDs.remove(assetID) }
+        updateDeviceSelection()
+    }
+
+    func selectUnknownGroup(_ groupID: String, selected: Bool) {
+        guard !isBusy, phase == .ready,
+              let group = locationGroups.first(where: { $0.id == groupID && $0.isUnknown }) else { return }
+        let ids = Set(group.assets.map(\.id))
+        if selected { selectedUnknownAssetIDs.formUnion(ids) } else { selectedUnknownAssetIDs.subtract(ids) }
+        updateDeviceSelection()
+    }
+
+    /// Toggles all non-unknown cities at once; unknown group keeps its own explicit choice.
+    func setAllKnownGroupsSelected(_ selected: Bool) {
+        guard !isBusy, phase == .ready else { return }
+        let known = locationGroups.filter { !$0.isUnknown }
+        if selected {
+            for group in known {
+                selectedGroupIDs.insert(group.id)
+                excludedKnownAssetIDs.subtract(group.assets.map(\.id))
+            }
+        } else {
+            selectedGroupIDs.subtract(known.map(\.id))
+            excludedKnownAssetIDs = []
+        }
+        updateDeviceSelection()
+    }
+
+    /// Card checkbox semantics: select/deselect ONLY the assets in this group
+    /// judged as captured by this phone ("本机拍摄"), never silently pulling in
+    /// excluded downloads or needs-review items. Tapping again deselects them.
+    func toggleGroupCapturedHere(_ groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let captured = Set(group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id))
+        guard !captured.isEmpty else { return }
+        let allGroupIDs = Set(group.assets.map(\.id))
+        let current = Set(allGroupIDs.filter { isAssetSelected($0, in: group) })
+        let next: Set<String> = current == captured ? [] : captured
+        if group.isUnknown {
+            selectedUnknownAssetIDs.subtract(allGroupIDs)
+            selectedUnknownAssetIDs.formUnion(next)
+        } else if next.isEmpty {
+            selectedGroupIDs.remove(group.id)
+            excludedKnownAssetIDs.subtract(allGroupIDs)
+        } else {
+            selectedGroupIDs.insert(group.id)
+            excludedKnownAssetIDs.subtract(allGroupIDs)
+            excludedKnownAssetIDs.formUnion(allGroupIDs.subtracting(next))
+        }
+        updateDeviceSelection()
+    }
+
+    /// Explicit whole-group toggle (includes excluded and needs-review items).
+    func toggleAllInGroup(_ groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let allSelected = !group.assets.isEmpty && selectedCount(in: group) == group.assets.count
+        if group.isUnknown { selectUnknownGroup(group.id, selected: !allSelected) }
+        else { selectLocation(group.id, selected: !allSelected) }
+    }
+
+    /// Cached small preview thumbnails from the connected phone. Cached images
+    /// are always returned; fresh USB fetches pause while a task is busy so
+    /// copying never competes with thumbnail requests.
+    func thumbnail(forAssetID assetID: String, maxPixelSize: Int = 160) async -> NSImage? {
+        #if DEBUG
+        if let debugThumbnailProvider { return debugThumbnailProvider(assetID) }
+        #endif
+        let bucket = maxPixelSize > 200 ? 480 : 160
+        let key = "\(assetID):\(bucket)"
+        if let cached = thumbnailCache[key] { return cached }
+        guard phase == .ready, !isBusy, sourceKind == .iphone else { return nil }
+        guard let image = await phone.thumbnail(forAssetID: assetID, maxPixelSize: bucket) else { return nil }
+        if phase == .ready { thumbnailCache[key] = image }
+        return image
+    }
+
+    /// Replaces selection with all assets judged captured by this phone across
+    /// every group (including unknown location when its camera info matches).
+    func selectAllCapturedHere() {
+        guard !isBusy, phase == .ready else { return }
+        selectedGroupIDs = []
+        selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+        for group in locationGroups {
+            let ids = Set(group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id))
+            guard !ids.isEmpty else { continue }
+            if group.isUnknown {
+                selectedUnknownAssetIDs.formUnion(ids)
+            } else {
+                selectedGroupIDs.insert(group.id)
+                excludedKnownAssetIDs.formUnion(Set(group.assets.map(\.id)).subtracting(ids))
+            }
+        }
+        updateDeviceSelection()
+    }
+
+    /// Clears only the checkboxes. Keeps the scan result and device session open
+    /// so the user can immediately pick again without rescanning or reconnecting.
+    func clearSelection() {
+        guard !isBusy, phase == .ready else { return }
+        selectedGroupIDs = []
+        selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+        updateDeviceSelection()
+    }
+
+    func capturedHereCount(in group: DevicePlaceGroup) -> Int {
+        group.assets.filter { $0.origin.verdict == .capturedHere }.count
+    }
+
+    func originSummary(in group: DevicePlaceGroup) -> String {
+        let captured = group.assets.filter { $0.origin.verdict == .capturedHere }.count
+        let review = group.assets.filter { $0.origin.verdict == .needsReview }.count
+        let excluded = group.assets.filter { $0.origin.verdict == .excluded }.count
+        var parts: [String] = []
+        if captured > 0 { parts.append("本机拍摄 \(captured)") }
+        if review > 0 { parts.append("待确认 \(review)") }
+        if excluded > 0 { parts.append("已排除 \(excluded)") }
+        return parts.isEmpty ? "没有素材" : parts.joined(separator: " · ")
+    }
+
+    /// One-click selection of assets that public metadata traces to the
+    /// dominant camera device. Suggestions remain reversible per item.
+    func selectCapturedHere(in groupID: String) {
+        guard !isBusy, phase == .ready, let group = locationGroups.first(where: { $0.id == groupID }) else { return }
+        let captured = group.assets.filter { $0.origin.verdict == .capturedHere }.map(\.id)
+        guard !captured.isEmpty else { return }
+        if group.isUnknown {
+            let groupIDs = Set(group.assets.map(\.id))
+            selectedUnknownAssetIDs.subtract(groupIDs)
+            selectedUnknownAssetIDs.formUnion(captured)
+        } else {
+            selectedGroupIDs.insert(groupID)
+            excludedKnownAssetIDs = Set(group.assets.map(\.id)).subtracting(captured)
+        }
         updateDeviceSelection()
     }
 
@@ -209,14 +473,40 @@ final class AppModel: ObservableObject {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = true
-        panel.directoryURL = isSource ? sourceURL : destinationURL
+        // Open the parent of the current source (e.g. /Volumes) rather than
+        // inside a specific card, so sibling camera volumes stay visible.
+        panel.directoryURL = isSource
+            ? (sourceURL?.deletingLastPathComponent() ?? URL(fileURLWithPath: "/Volumes"))
+            : destinationURL
         guard panel.runModal() == .OK, let url = panel.url else { return }
         setFolder(url, isSource: isSource)
     }
 
+    @MainActor
+    private func applySourceInspection(_ result: FolderSourceInspection, for url: URL) {
+        guard sourceURL == url else { return }
+        sourceInspection = result
+    }
+
     func setFolder(_ url: URL, isSource: Bool) {
         guard !isBusy else { return }
-        if isSource { sourceURL = url } else { destinationURL = url }
+        // Acquire the new selection before releasing the old one. Keep both
+        // roots available through scan, preview, import, and result inspection.
+        // Selections are session-only; no persistent bookmarks are needed.
+        let access = SelectedFolderAccess(url: url)
+        if isSource {
+            sourceFolderAccess = access
+            sourceURL = url
+            sourceInspection = nil
+            let target = url
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let result = FolderSourceInspector.inspect(source: target)
+                await self?.applySourceInspection(result, for: target)
+            }
+        } else {
+            destinationFolderAccess = access
+            destinationURL = url
+        }
         invalidatePreview()
     }
 
@@ -232,6 +522,7 @@ final class AppModel: ObservableObject {
         destinationValidated = false
         if sourceKind == .iphone {
             phonePlanDeviceID = phone.selectedDeviceID
+            phonePlanCatalogRevision = phone.catalogRevision
         }
         phase = .scanning
         let id = UUID()
@@ -290,17 +581,29 @@ final class AppModel: ObservableObject {
                         try await phoneSource.validate(deviceID: report.deviceID)
                     }, progress: progress)
                 }
-                if case .iphone = plan { await phoneSource.finishAccess() }
+                if case .iphone = plan {
+                    await self.retirePhonePlan(id: id)
+                    await phoneSource.finishAccess()
+                }
                 // A returned result means all files were committed and verified.
                 await self.finishArchive(result, id: id)
             } catch {
-                if case .iphone = plan { await phoneSource.finishAccess() }
+                if case .iphone = plan {
+                    await self.retirePhonePlan(id: id)
+                    await phoneSource.finishAccess()
+                }
                 await self.finishFailure(error, cancelled: Task.isCancelled || error is CancellationError, wasScanning: false, id: id)
             }
         }
     }
 
     func cancel() {
+        if phase == .ready, hasDeviceSelection {
+            invalidatePreview()
+            phase = .cancelled
+            errorMessage = "已取消本次选择。设备读取结束后，可重新扫描。"
+            return
+        }
         guard isBusy, !isCancelling else { return }
         isCancelling = true
         task?.cancel()
@@ -310,6 +613,27 @@ final class AppModel: ObservableObject {
     func openResult() {
         guard let url = resultURL else { return }
         if !NSWorkspace.shared.open(url) { errorMessage = "无法打开结果文件夹，请检查保存设备是否仍连接。" }
+    }
+
+    /// Discards only the retained journal and unfinished temp files. Files
+    /// already verified and placed in the travel folder are kept.
+    func discardResume() {
+        guard !isBusy else { return }
+        do {
+            switch plan {
+            case .folder(let report):
+                try ArchiveEngine.discardResume(for: report.request)
+            case .iphone(let report):
+                try DeviceArchiveEngine.discardResume(for: report)
+            case .none:
+                return
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        invalidatePreview()
+        errorMessage = "已放弃断点，未完成的临时文件已清理；已校验完成的文件仍保留在旅行文件夹。请重新扫描。"
     }
 
     func confirmCloseWhileBusy() {
@@ -351,38 +675,58 @@ final class AppModel: ObservableObject {
 
     private func phoneCatalogChanged() {
         guard sourceKind == .iphone else { return }
-        // Keep the scanned metadata available without a USB session. Only an
-        // explicit device change invalidates this selection; importing performs
-        // fresh connection and file checks before creating a destination.
-        if phonePlanIsCurrent { return }
+        // Both device identity and the catalog generation bind this plan to
+        // the open session. Delayed observer delivery must not retire a newer scan.
+        guard phonePlanDeviceID != nil, !phonePlanIsCurrent else { return }
         if isBusy {
             // Cancelling our own device reads also retires the session and emits
             // a catalog revision. Do not turn a user cancellation into a failure.
             guard !isCancelling else { return }
-            interruptedReason = "所选 iPhone 已改变，本次任务已停止。请重新扫描。"
+            interruptedReason = "iPhone 连接或素材列表已改变，本次任务已停止。请保持解锁连接并重新扫描。"
             cancel()
         } else {
             invalidatePreview()
+            errorMessage = "iPhone 连接或素材列表已改变。请保持解锁连接，查找设备后重新扫描。"
         }
+    }
+
+    /// Returns from a finished scan preview to the editable trip form without
+    /// marking the previous scan as cancelled or showing an error banner.
+    func resetForNewSettings() {
+        guard !isBusy else { return }
+        invalidatePreview()
     }
 
     private func invalidatePreview() {
         guard !isBusy else { return }
+        let hadDeviceSession = phonePlanDeviceID != nil && phase == .ready
         operationID = UUID()
         preview = nil
         plan = nil
         clearDeviceSelection()
         phonePlanDeviceID = nil
+        phonePlanCatalogRevision = nil
         destinationValidated = false
         resetOutcome()
         phase = .idle
+        if hadDeviceSession { phone.cancelPendingReads() }
     }
 
     private func clearDeviceSelection() {
+        thumbnailCache = [:]
         fullDeviceReport = nil
         locationGroups = []
         selectedGroupIDs = []
         selectedUnknownAssetIDs = []
+        excludedKnownAssetIDs = []
+    }
+
+    private func retirePhonePlan(id: UUID) {
+        guard operationID == id else { return }
+        // The engine has completed or failed. Session-close notifications must
+        // not cancel a completed operation or erase its verified result.
+        phonePlanDeviceID = nil
+        phonePlanCatalogRevision = nil
     }
 
     private func updateDeviceSelection() {
@@ -395,16 +739,18 @@ final class AppModel: ObservableObject {
             let selectedReport = try DevicePlaceSelection.report(
                 from: fullDeviceReport, groups: locationGroups,
                 selectedGroupIDs: selectedGroupIDs, selectedUnknownAssetIDs: selectedUnknownAssetIDs,
-                livePhotoImportMode: livePhotoImportMode)
+                livePhotoImportMode: livePhotoImportMode, excludedKnownAssetIDs: excludedKnownAssetIDs)
             plan = .iphone(selectedReport)
             preview = ArchivePreview(device: selectedReport, assets: selectedAssets)
             try DeviceArchiveEngine.validateDestination(for: selectedReport.request, requiredBytes: selectedReport.totalBytes)
             destinationValidated = true
+            resumeStatus = DeviceArchiveEngine.resumeStatus(for: selectedReport)
         } catch {
             errorMessage = error.localizedDescription
             // Never leave an earlier selection eligible for import after a
             // filtering or destination validation failure.
             plan = nil
+            resumeStatus = nil
         }
     }
 
@@ -417,12 +763,19 @@ final class AppModel: ObservableObject {
         completedFiles = 0
         isCancelling = false
         interruptedReason = nil
+        resumeStatus = nil
+        keptResume = false
+        archiveCopySpeedMBps = nil
+        archiveCopiedBytes = 0
+        archiveTotalCopyBytes = 0
+        lastSpeedSampleTime = nil
+        lastSpeedSampleBytes = nil
     }
 
     private func finishScan(_ plan: ArchivePlan, destinationError: String?, id: UUID) {
         guard operationID == id else { return }
         if case .iphone = plan, !phonePlanIsCurrent, !isCancelling {
-            interruptedReason = "所选 iPhone 已改变，请重新扫描。"
+            interruptedReason = "iPhone 连接或素材列表已改变，请重新扫描。"
         }
         if interruptedReason != nil || isCancelling {
             finishFailure(CancellationError(), cancelled: true, wasScanning: true, id: id)
@@ -435,11 +788,13 @@ final class AppModel: ObservableObject {
             preview = ArchivePreview(folder: report)
             destinationValidated = destinationError == nil
             errorMessage = destinationError
+            resumeStatus = destinationError == nil ? ArchiveEngine.resumeStatus(for: report) : nil
         case .iphone(let report):
             fullDeviceReport = report
             locationGroups = phone.locationGroups
             selectedGroupIDs = []
             selectedUnknownAssetIDs = []
+            excludedKnownAssetIDs = []
             updateDeviceSelection()
         }
         isCancelling = false
@@ -451,6 +806,12 @@ final class AppModel: ObservableObject {
         self.result = result
         completedFiles = result.fileCount
         phase = .succeeded
+        let entry = RecentImport(id: UUID(), folderName: result.targetURL.lastPathComponent,
+                                 path: result.targetURL.path, date: Date())
+        recentImports = Array(([entry] + recentImports.filter { $0.path != entry.path }).prefix(6))
+        if let data = try? JSONEncoder().encode(recentImports) {
+            UserDefaults.standard.set(data, forKey: Self.recentImportsKey)
+        }
         destinationValidated = false
         isCancelling = false
         task = nil
@@ -461,7 +822,9 @@ final class AppModel: ObservableObject {
         if let failure = error as? ArchiveFailure {
             completedFiles = failure.completedFiles
             partialTargetURL = failure.targetURL
+            if !wasScanning { keptResume = true }
         }
+        resumeStatus = nil
         errorMessage = interruptedReason ?? (cancelled
             ? (wasScanning ? "扫描已取消，尚未创建旅行文件夹。" : "归档已取消。已复制并校验 \(completedFiles) 个文件；其余素材尚未归档。")
             : error.localizedDescription)
@@ -490,10 +853,102 @@ final class AppModel: ObservableObject {
                 guard self.operationID == id, self.phase == .archiving else { return }
                 self.archiveProgress = value
                 self.completedFiles = value.completedFiles
+                let totalCopy = max(value.totalBytes / 2, 1)
+                self.archiveTotalCopyBytes = totalCopy
+                let copied = value.stage == .copying ? min(value.completedBytes, totalCopy) : totalCopy
+                self.archiveCopiedBytes = copied
+                let now = ProcessInfo.processInfo.systemUptime
+                if value.stage == .copying, copied > 0 {
+                    if let lastTime = self.lastSpeedSampleTime, let lastBytes = self.lastSpeedSampleBytes,
+                       now - lastTime >= 1.5 {
+                        let dt = now - lastTime
+                        let instant = Double(max(0, copied - lastBytes)) / dt / 1_048_576
+                        self.archiveCopySpeedMBps = self.archiveCopySpeedMBps.map { $0 * 0.6 + instant * 0.4 } ?? instant
+                        self.lastSpeedSampleTime = now
+                        self.lastSpeedSampleBytes = copied
+                    } else if self.lastSpeedSampleTime == nil {
+                        self.lastSpeedSampleTime = now
+                        self.lastSpeedSampleBytes = copied
+                    }
+                } else if value.stage == .verifying {
+                    self.archiveCopySpeedMBps = nil
+                }
             }
         }
     }
+
+    private var lastSpeedSampleTime: TimeInterval?
+    private var lastSpeedSampleBytes: Int64?
 }
+
+#if DEBUG
+@MainActor
+extension AppModel {
+    /// Seeds a realistic scanned iPhone selection for Xcode previews and local
+    /// UI rendering. Compiled out of release builds.
+    func seedPreviewDeviceSelection(groups: [DevicePlaceGroup], selectedGroupIDs: Set<String>,
+                                    selectedUnknownAssetIDs: Set<String>,
+                                    excludedKnownAssetIDs: Set<String>, destination: URL,
+                                    startDate: Date, endDate: Date) throws {
+        self.sourceKind = .iphone
+        self.startDate = startDate
+        self.endDate = endDate
+        self.timeZoneIdentifier = "Asia/Tokyo"
+        self.travelName = "关西红叶五日"
+        self.destinationURL = destination
+        self.locationGroups = groups
+        self.selectedGroupIDs = selectedGroupIDs
+        self.selectedUnknownAssetIDs = selectedUnknownAssetIDs
+        self.excludedKnownAssetIDs = excludedKnownAssetIDs
+        let allIDs = Set(groups.filter { !$0.isUnknown }.map(\.id))
+        let allUnknownIDs = Set(groups.filter(\.isUnknown).flatMap { $0.assets.map(\.id) })
+        let request = DeviceArchiveRequest(name: travelName, start: CaptureDay(date: startDate),
+                                           end: CaptureDay(date: endDate), destination: destination,
+                                           timeZoneIdentifier: timeZoneIdentifier)
+        var items: [DeviceMediaItem] = []
+        for asset in groups.flatMap(\.assets) {
+            let companionSet = asset.fileIDs.count == 2 ? Set(asset.fileIDs) : []
+            for fid in asset.fileIDs {
+                let isCompanionVideo = asset.fileIDs.count == 2 && fid != asset.fileIDs[0]
+                let kind: MediaKind = isCompanionVideo ? .video : asset.kind
+                let size: Int64 = kind == .photo ? 12_000_000 : (isCompanionVideo ? 9_000_000 : 150_000_000)
+                items.append(DeviceMediaItem(id: fid, name: isCompanionVideo ? "\(asset.id)-LIVP.MOV" : asset.name,
+                                             kind: kind, size: size, captureDay: asset.captureDay,
+                                             dateBasis: "EXIF", companionIDs: Array(companionSet.subtracting([fid]))))
+            }
+        }
+        let base = DeviceScanReport(request: request, deviceID: "preview", deviceName: "iPhone 18 Pro Max",
+                                    files: items, issues: [], outsideRangeCount: 0, ignoredCount: 0)
+        fullDeviceReport = try DevicePlaceSelection.report(
+            from: base, groups: groups, selectedGroupIDs: allIDs,
+            selectedUnknownAssetIDs: allUnknownIDs, livePhotoImportMode: .complete,
+            excludedKnownAssetIDs: [])
+        plan = nil
+        preview = nil
+        updateDeviceSelection()
+        phonePlanDeviceID = phone.selectedDeviceID
+        phonePlanCatalogRevision = phone.catalogRevision
+        phase = .ready
+    }
+
+    /// Seeds archive progress/completion states for modal previews.
+    func seedPreviewArchiveState(phase newPhase: Phase, progress: ArchiveProgress?, result: ArchiveResult?,
+                                 copiedBytes: Int64? = nil, totalCopyBytes: Int64? = nil) {
+        phase = newPhase
+        archiveProgress = progress
+        self.result = result
+        if let p = progress {
+            archiveTotalCopyBytes = max(p.totalBytes / 2, 1)
+            archiveCopiedBytes = min(p.completedBytes, archiveTotalCopyBytes)
+            archiveCopySpeedMBps = p.stage == .copying ? 31.4 : nil
+            completedFiles = p.completedFiles
+        }
+        if let copiedBytes { archiveCopiedBytes = copiedBytes }
+        if let totalCopyBytes { archiveTotalCopyBytes = totalCopyBytes }
+        if let r = result { completedFiles = r.fileCount }
+    }
+}
+#endif
 
 private final class ProgressThrottle: @unchecked Sendable {
     private let lock = NSLock()

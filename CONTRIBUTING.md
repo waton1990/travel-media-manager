@@ -15,23 +15,22 @@
 
 ## 开发环境
 
-在 macOS 上使用包含 Swift Testing 的 Xcode 或 Command Line Tools。打包 USB 组件需要 uv 和 Python 3.12，版本固定在 `scripts/usb-helper-requirements.lock`。普通的合成测试不要求连接手机。
+当前版本要求 macOS 14 或更新版本，使用包含 Swift Testing 的 Xcode 或 Command Line Tools。主应用采用 Apple 系统框架，不内嵌 Python USB 运行库。普通合成测试不连接手机，公开 USB 通道仍需单独记录真机验收。
 
 ```sh
 bash scripts/test.sh
-python3 -m unittest discover -s Tests/USBHelperTests -v
 bash scripts/test-app-model.sh
 bash scripts/test-place-resolution.sh
+python3 -m unittest discover -s Tests/StorePackagingTests -v
 ```
 
 完整打包使用 `bash scripts/build-app.sh`。源码目录分别为：
 
 | 目录 | 内容 |
 | --- | --- |
-| `Sources/TravelArchiveCore` | 日期、地点选择、路径保护、复制与校验 |
+| `Sources/TravelArchiveCore` | 日期、地点选择、路径保护、复制与校验、断点续传日志、格式清单、离线城市索引；`Resources/` 存放随应用打包的离线城市数据 |
 | `Sources/TravelMediaManager` | SwiftUI 界面、状态管理、USB 调用与城市查询 |
-| `scripts/iphone_usb_helper.py` | 只读手机索引及媒体传输 |
-| `Tests` | 核心和 USB 合成测试、AppModel 与地点整理宿主 |
+| `Tests` | 核心、公开媒体映射、AppModel、地点解析与打包检查 |
 
 ## 提交修改
 
@@ -50,11 +49,13 @@ PR 描述应写清问题、修改后的行为、验证方法和实际限制。�
 ## 必须保留的行为约定
 
 - 手机和素材来源只读；不增加自动删除、移动、修改原件的行为。
-- 扫描和预览不复制原片、不创建旅行结果目录。
+- 扫描和预览不创建旅行结果目录；只通过公开接口获取目录和元数据，不读取内部照片数据库。
 - 导入按已确认的范围执行；不在复制中悄悄增加素材或改变日期／地点选择。
 - 不覆盖已有文件；成功计数必须对应已校验的完整素材。
-- 仅静态模式不读取实况配套视频内容，独立视频照常导入。
-- 不能通过降低索引、路径或配对验证要求来“修复”不兼容；需要说明可确认的新格式并增加覆盖。
+- 仅静态模式不导入实况配套视频内容，独立视频照常导入。
+- 来源判定只能作为可撤销、可逐项覆盖的参考建议，不得阻止用户选择，也不得表述为 Apple 官方分类；保存或收到的素材仍应可核对。
+- 保持扫描、选择、导入的设备会话；断连或目录变化使计划失效，不自动复用旧清单。
+- 不能通过降低日期、路径或实况配对验证要求来“修复”不兼容；需要说明公开信息的边界并增加覆盖。
 - 新增联网行为、日志或数据持久化必须写明目的、范围和清理方式。
 
 ## 许可证与贡献权利

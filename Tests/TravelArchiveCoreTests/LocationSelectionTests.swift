@@ -99,8 +99,10 @@ struct LocationSelectionTests {
         let shanghai = try select(planned, groups, cities: ["上海"])
         #expect(shanghai.canArchive && shanghai.issues.isEmpty && shanghai.files.map(\.id) == ["a"])
         let both = try select(planned, groups, cities: ["上海", "杭州"])
-        #expect(!both.canArchive && both.issues.count == 2)
-        #expect(both.issues.allSatisfy { $0.isFilenameCollision })
+        #expect(both.canArchive && !both.issues.contains(where: { $0.isBlocking }))
+        #expect(Set(both.files.map(\.id)) == ["a", "b"])
+        #expect(Set(both.files.map { $0.name.lowercased() }).count == 2)
+        #expect(both.issues.contains { $0.id == "selection:renamed-duplicates" && !$0.isBlocking })
     }
 
     @Test func livePhotoFilesStayTogetherAndCannotBeSplitAcrossAssets() throws {
@@ -115,6 +117,38 @@ struct LocationSelectionTests {
         #expect(throws: (any Error).self) { _ = try select(original, splitInsideCity, cities: ["上海"]) }
         let missingCompanion = source([file("p", companions: ["missing"])])
         #expect(throws: (any Error).self) { _ = try select(missingCompanion, [group("上海", [asset("p")])], cities: ["上海"]) }
+    }
+
+    @Test func exclusionsSelectWholeKnownAssetsAndRecalculateCollisionsAndIssues() throws {
+        let original = source([file("p", name: "IMG.HEIC", companions: ["v"]),
+                               file("v", kind: .video, companions: ["p"]), file("saved", name: "IMG.HEIC")],
+                              issues: [DeviceScanIssue(id: "saved-block", name: "saved", message: "无法读取", isBlocking: true, scope: .assets(["saved"]))])
+        let groups = [group("上海", [asset("live", files: ["p", "v"]), asset("saved")])]
+        let selected = try DevicePlaceSelection.report(from: original, groups: groups, selectedGroupIDs: ["上海"],
+                                                       selectedUnknownAssetIDs: [], excludedKnownAssetIDs: ["saved"])
+        #expect(selected.canArchive && Set(selected.files.map(\.id)) == ["p", "v"] && selected.issues.isEmpty)
+        let noLive = try DevicePlaceSelection.report(from: original, groups: groups, selectedGroupIDs: ["上海"],
+                                                     selectedUnknownAssetIDs: [], excludedKnownAssetIDs: ["live"])
+        #expect(noLive.files.map(\.id) == ["saved"] && !noLive.canArchive)
+        let empty = try DevicePlaceSelection.report(from: original, groups: groups, selectedGroupIDs: ["上海"],
+                                                    selectedUnknownAssetIDs: [], excludedKnownAssetIDs: ["live", "saved"])
+        #expect(empty.files.isEmpty && !empty.canArchive)
+        for invalid: Set<String> in [["p"], ["missing"]] {
+            #expect(throws: (any Error).self) {
+                _ = try DevicePlaceSelection.report(from: original, groups: groups, selectedGroupIDs: ["上海"],
+                                                    selectedUnknownAssetIDs: [], excludedKnownAssetIDs: invalid)
+            }
+        }
+        #expect(throws: (any Error).self) {
+            _ = try DevicePlaceSelection.report(from: original, groups: groups, selectedGroupIDs: [],
+                                                selectedUnknownAssetIDs: [], excludedKnownAssetIDs: ["saved"])
+        }
+        let unknownGroups = [group("上海", [asset("live", files: ["p", "v"])]),
+                             group("unknown", [asset("saved", known: false)], unknown: true)]
+        #expect(throws: (any Error).self) {
+            _ = try DevicePlaceSelection.report(from: original, groups: unknownGroups, selectedGroupIDs: ["上海"],
+                                                selectedUnknownAssetIDs: ["saved"], excludedKnownAssetIDs: ["saved"])
+        }
     }
 
     @Test func lostOrMalformedLiveLinksCannotBypassContentVerification() throws {

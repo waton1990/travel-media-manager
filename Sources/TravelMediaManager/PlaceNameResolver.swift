@@ -5,6 +5,7 @@ import TravelArchiveCore
 struct PlaceResolutionResult: Sendable {
     let names: [String: String]
     let localCount: Int
+    let offlineCount: Int
     let cacheCount: Int
     let networkRequestCount: Int
     let unresolvedCount: Int
@@ -15,22 +16,28 @@ struct PlaceResolutionResult: Sendable {
 final class PlaceNameResolver {
     typealias Lookup = @MainActor (GeoCoordinate) async throws -> String?
     typealias Pause = @MainActor () async throws -> Void
+    typealias OfflineLookup = @MainActor (GeoCoordinate) -> String?
     private let lookup: Lookup
     private let pause: Pause
+    private let offlineLookup: OfflineLookup?
     private var networkCache: [GeoCoordinate: String] = [:]
 
-    init(lookup: Lookup? = nil, pause: Pause? = nil) {
+    init(lookup: Lookup? = nil, pause: Pause? = nil, offlineLookup: OfflineLookup? = nil) {
         self.lookup = lookup ?? { coordinate in try await Self.lookupApple(coordinate) }
         self.pause = pause ?? { try await Task.sleep(nanoseconds: 1_200_000_000) }
+        self.offlineLookup = offlineLookup
     }
 
+    /// Resolution order: phone-provided place record, bundled offline city
+    /// index, previous network results, then optional network fallback.
     func resolve(assets: [DeviceTravelAsset],
-                 progress: @escaping @Sendable (ScanProgress) -> Void) async throws -> PlaceResolutionResult {
+                 progress: @escaping @Sendable (ScanProgress) -> Void,
+                 allowsNetwork: Bool = true) async throws -> PlaceResolutionResult {
         guard Set(assets.map(\.id)).count == assets.count, assets.allSatisfy({ !$0.id.isEmpty }) else {
             throw ArchiveError.invalid("地点列表包含重复或缺失的素材标识，请重新扫描。")
         }
         var names: [String: String] = [:]
-        var localCount = 0, cacheCount = 0, requests = 0, failures = 0
+        var localCount = 0, offlineCount = 0, cacheCount = 0, requests = 0, failures = 0
         var pending: [DeviceTravelAsset] = []
         // Trusted local records remain available even if the fallback service fails.
         for asset in assets {
@@ -39,16 +46,19 @@ final class PlaceNameResolver {
             if let localName = Self.validName(asset.localPlaceName) {
                 names[asset.id] = localName
                 localCount += 1
+            } else if let offlineName = Self.validName(offlineLookup?(coordinate)) {
+                names[asset.id] = offlineName
+                offlineCount += 1
             } else if let cached = networkCache[coordinate] {
                 names[asset.id] = cached
                 cacheCount += 1
-            } else {
+            } else if allowsNetwork {
                 pending.append(asset)
             }
         }
-        progress(ScanProgress(visitedFiles: localCount + cacheCount,
-                              currentFile: "已读取手机现成城市信息（\(localCount)/\(assets.count)）"))
-        let initiallyResolved = localCount + cacheCount
+        progress(ScanProgress(visitedFiles: localCount + offlineCount + cacheCount,
+                              currentFile: "正在整理位置（已解析 \(localCount + offlineCount + cacheCount)/\(assets.count) 项）"))
+        let initiallyResolved = localCount + offlineCount + cacheCount
         for (index, asset) in pending.enumerated() {
             try Task.checkCancellation()
             guard let coordinate = asset.coordinate else { continue }
@@ -62,7 +72,7 @@ final class PlaceNameResolver {
             if requests > 0 { try await pause() }
             try Task.checkCancellation()
             progress(ScanProgress(visitedFiles: initiallyResolved + index,
-                                  currentFile: "正在联网补查城市（\(index + 1)/\(pending.count)）"))
+                                  currentFile: "正在按坐标查询城市（\(index + 1)/\(pending.count)）"))
             requests += 1
             do {
                 let result = try await lookup(coordinate)
@@ -82,10 +92,10 @@ final class PlaceNameResolver {
         try Task.checkCancellation()
         let unresolved = assets.count - names.count
         let summary = requests == 0
-            ? "地点整理完成：使用手机现成信息 \(localCount) 项，复用查询结果 \(cacheCount) 项，无需联网查询。"
-            : "地点整理完成：使用手机现成信息 \(localCount) 项，联网补查 \(requests) 次。"
+            ? "地点整理完成：已解析 \(names.count) 项，本机记录 \(localCount) 项，离线城市库 \(offlineCount) 项，复用缓存 \(cacheCount) 项，无需新增查询。"
+            : "地点整理完成：已解析 \(names.count) 项，本机记录 \(localCount) 项，离线城市库 \(offlineCount) 项，复用缓存 \(cacheCount) 项，按坐标查询 \(requests) 次。"
         progress(ScanProgress(visitedFiles: assets.count, currentFile: summary))
-        return PlaceResolutionResult(names: names, localCount: localCount, cacheCount: cacheCount,
+        return PlaceResolutionResult(names: names, localCount: localCount, offlineCount: offlineCount, cacheCount: cacheCount,
                                      networkRequestCount: requests, unresolvedCount: unresolved)
     }
 

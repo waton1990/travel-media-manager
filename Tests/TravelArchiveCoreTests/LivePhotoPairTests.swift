@@ -152,7 +152,7 @@ struct LivePhotoPairTests {
             }, validate: {})
             Issue.record("Mismatched real pair must not archive")
         } catch let failure as ArchiveFailure { #expect(failure.completedFiles == 0 && failure.message.contains("不一致")) }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func readFailureClearsUnverifiedBatchButPairFailurePreservesVerifiedAssets() async throws {
@@ -166,7 +166,7 @@ struct LivePhotoPairTests {
                 }, validate: {}, verifyLivePhoto: { _, _ in throw ArchiveError.invalid("synthetic pair mismatch") })
                 Issue.record("Failed pair must not archive")
             } catch let failure as ArchiveFailure { #expect(failure.completedFiles == (failRead ? 0 : 1)) }
-            #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path) == (failRead ? [] : ["a.JPG"]))
+            #expect(try resumeVisibleNames(in: f.request.targetURL) == (failRead ? [] : ["a.JPG"]))
         }
     }
 
@@ -179,7 +179,7 @@ struct LivePhotoPairTests {
         }
         do { _ = try await task.value; Issue.record("Cancellation must fail") }
         catch let failure as ArchiveFailure { #expect(failure.completedFiles == 0 && failure.message.contains("取消")) }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
     }
 
     @Test func defaultValidatorRejectsFakeBytesAndUnsupportedGroupsBeforeCommit() async throws {
@@ -189,7 +189,7 @@ struct LivePhotoPairTests {
             _ = try await DeviceArchiveEngine.archive(report: validShape, read: { _, _, _ in Data(repeating: 1, count: 5) }, validate: {})
             Issue.record("Production validator must reject arbitrary bytes")
         } catch let failure as ArchiveFailure { #expect(failure.completedFiles == 0) }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: f.request.targetURL.path).isEmpty)
+        #expect(try resumeVisibleNames(in: f.request.targetURL).isEmpty)
         let other = try Fixture()
         let invalidShape = try plan(other, files: [item("p", .photo, companions: ["q", "v"]), item("q", .photo, companions: ["p"]), item("v", .video, companions: ["p"])])
         do {
@@ -208,9 +208,8 @@ struct LivePhotoPairTests {
             })
             Issue.record("Replacing staged file must fail")
         } catch let failure as ArchiveFailure { #expect(failure.completedFiles == 0) }
-        let remaining = try FileManager.default.contentsOfDirectory(at: f.request.targetURL, includingPropertiesForKeys: nil)
-        #expect(remaining.count == 1)
-        #expect(try Data(contentsOf: remaining[0]) == Data([9, 9, 9]))
+        let remaining = try resumeTempFiles(in: f.request.targetURL)
+        #expect(remaining.contains { (try? Data(contentsOf: $0)) == Data([9, 9, 9]) })
         #expect(!FileManager.default.fileExists(atPath: f.request.targetURL.appendingPathComponent("p.JPG").path))
     }
 

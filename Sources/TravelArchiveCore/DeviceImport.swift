@@ -96,13 +96,8 @@ public struct DeviceScanReport: Sendable {
 }
 
 public enum DeviceMediaPlanner {
-    static let extensions: [String: MediaKind] = [
-        "mp4": .video, "mov": .video, "m4v": .video,
-        "jpg": .photo, "jpeg": .photo, "heic": .photo, "heif": .photo, "dng": .photo,
-        "png": .photo, "gif": .photo, "tif": .photo, "tiff": .photo
-    ]
     static func isSupported(_ item: DeviceMediaItem) -> Bool {
-        (item.kind == .photo || item.kind == .video) && extensions[(item.name as NSString).pathExtension.lowercased()] == item.kind
+        (item.kind == .photo || item.kind == .video) && MediaFormats.kind(forFilename: item.name) == item.kind
     }
     static func hasSafeName(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && name.utf8.count <= 255 &&

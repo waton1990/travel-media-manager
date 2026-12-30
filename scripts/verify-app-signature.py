@@ -7,7 +7,9 @@ notarization; use stapler and Gatekeeper assessment after Apple accepts the app.
 """
 
 import argparse
+import importlib.util
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
@@ -53,10 +55,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--developer-id", action="store_true")
+    parser.add_argument("--native-store-payload", action="store_true",
+                        help="Require the native ImageCaptureCore bundle layout and public sandbox entitlements")
     args = parser.parse_args()
     app = args.app.resolve(strict=True)
     if not app.is_dir() or app.suffix != ".app":
         raise ValueError("Expected an existing .app directory")
+    if args.native_store_payload:
+        spec = importlib.util.spec_from_file_location("travel_native_store", Path(__file__).with_name("verify-store-app.py"))
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        expected = plistlib.loads((app / "Contents/Resources/StoreBuildEntitlements.plist").read_bytes())
+        main, _ = native.validate_payload(app, expected)
+        if native.entitlements(app) != expected or native.entitlements(main) != expected:
+            raise ValueError("Native app signature entitlements differ from its public sandbox configuration")
 
     requirements = ["--test-requirement", DEVELOPER_ID_REQUIREMENT] if args.developer_id else []
     codesign("--verify", "--deep", "--strict", "--verbose=2", *requirements, app)

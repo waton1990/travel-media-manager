@@ -11,12 +11,14 @@ This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.
 
-Third-party components retain their own copyright notices and licenses.
-The notices in third-party/notices are reproduced from their distributions;
-this project does not relicense those components. See THIRD_PARTY_NOTICES.md
-and docs/DEPENDENCIES.md for the inventory and source-distribution procedure.
+The application uses Apple system frameworks, which are supplied by macOS and
+are not redistributed in this repository.
 
-This software is based in part on the work of the Independent JPEG Group.
-This software uses the FreeType Project (https://www.freetype.org/).
-Its applicable license and copyright notices are reproduced in
-third-party/notices/pillow/LICENSE.
+The bundled offline city index (`offline-cities.txt`, GeoNames cities500)
+incorporates data from GeoNames (https://www.geonames.org/), licensed under
+Creative Commons Attribution 4.0 (CC BY 4.0), and Unicode CLDR territory names
+(Unicode License v3). See THIRD_PARTY_NOTICES.md for attribution details.
+
+Earlier releases that bundled a Python USB helper and third-party libraries
+remain available, together with their notices, from the corresponding Git
+tags (v0.3.1 and earlier) and GitHub Releases. See THIRD_PARTY_NOTICES.md.

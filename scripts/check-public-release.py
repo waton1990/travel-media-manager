@@ -17,7 +17,6 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_DIRECTORIES = {
     "Sources", "Tests", "scripts", "packaging", "docs", "assets", ".github",
-    "third-party",
 }
 ALLOWED_ROOT_FILES = {
     "Package.swift", "Package.resolved", "README.md", "README.en.md", "LICENSE",
@@ -27,7 +26,7 @@ ALLOWED_ROOT_FILES = {
 REQUIRED_FILES = {
     "README.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "CONTRIBUTING.md",
     "SECURITY.md", "CHANGELOG.md", "docs/PRIVACY.md", "docs/USER_GUIDE.md",
-    "Package.swift", "scripts/usb-helper-requirements.lock",
+    "Package.swift",
 }
 LOCAL_OUTPUT_DIRECTORIES = {
     ".git", ".build", ".swiftpm", "work", "outputs", "dist", ".venv", "venv",
@@ -42,6 +41,12 @@ FORBIDDEN_EXTENSIONS = {
     ".gz", ".tgz", ".xz", ".bz2",
 }
 BINARY_ASSETS = {".icns", ".png", ".gif"}
+# Reviewed UTF-8 data resources that legitimately exceed the 2 MiB source-file
+# limit. They still receive UTF-8 validation and credential scanning below, and
+# are capped at the reviewed size so unexpected growth is caught.
+REVIEWED_LARGE_TEXT = {
+    "Sources/TravelArchiveCore/Resources/offline-cities.txt": 10 * 1024 * 1024,
+}
 SECRET_PATTERNS = [
     ("private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
     ("GitHub access token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
@@ -117,8 +122,9 @@ def main():
                 or ".sqlite-" in path.name or ".db-" in path.name
                 or path.name in {".env", ".netrc"} or path.name.startswith(".env.")):
             findings.append((name, "private data, media, credential, or release archive"))
-        if path.stat().st_size > 2 * 1024 * 1024:
-            findings.append((name, "file larger than 2 MiB needs manual review"))
+        size_limit = REVIEWED_LARGE_TEXT.get(name, 2 * 1024 * 1024)
+        if path.stat().st_size > size_limit:
+            findings.append((name, "file larger than its reviewed size limit needs manual review"))
             continue
         data = path.read_bytes()
         if path.suffix.lower() in BINARY_ASSETS:

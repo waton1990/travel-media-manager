@@ -9,7 +9,7 @@ struct TravelMediaManagerApp: App {
     var body: some Scene {
         Window("旅行素材管家", id: "main") {
             ArchiveView(model: model)
-                .frame(minWidth: 860, minHeight: 650)
+                .frame(minWidth: 1080, minHeight: 700)
                 .background(WindowCloseGuard(model: model))
                 .onAppear {
                     appDelegate.model = model
@@ -17,7 +17,7 @@ struct TravelMediaManagerApp: App {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                 }
         }
-        .defaultSize(width: 980, height: 740)
+        .defaultSize(width: 1240, height: 800)
         .windowStyle(.titleBar)
         .commands {
             CommandGroup(replacing: .newItem) { }
