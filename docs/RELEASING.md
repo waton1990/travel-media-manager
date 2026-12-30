@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-当前版本为 **0.3.4 build 19**、最低 macOS 14，iPhone 导入使用 Apple 公开的 ImageCaptureCore 接口，并按公开 EXIF／QuickTime 元数据在本机给出“本机拍摄／待确认／已排除”的来源参考判定（不读取内部数据库、不新增权限）；支持断点续传、常见相机 RAW／运动相机视频扩展名与内置离线城市库（联网补查默认关闭、可按需开启），以及按日期预筛的扫描、城市卡片直选与同名自动序号消歧、无定位素材按拍摄时间推断城市、缩略图网格与大图预览、多存储卷来源提示和复制进度／速度显示。主应用仅依赖 Swift 与 Apple 系统框架，并随资源打包 GeoNames／CLDR 离线城市文本数据（见 [依赖说明](DEPENDENCIES.md)）。商店签名、权限与包验证以 [APP_STORE_BUILD.md](APP_STORE_BUILD.md) 为准，待提交文案见 [APP_STORE_LISTING.md](APP_STORE_LISTING.md)。
+当前版本为 **0.3.4 build 20**、最低 macOS 14，iPhone 导入使用 Apple 公开的 ImageCaptureCore 接口，并按公开 EXIF／QuickTime 元数据在本机给出“本机拍摄／待确认／已排除”的来源参考判定（不读取内部数据库、不新增权限）；支持断点续传、常见相机 RAW／运动相机视频扩展名与内置离线城市库（联网补查默认关闭、可按需开启），以及按日期预筛的扫描、城市卡片直选与同名自动序号消歧、无定位素材按拍摄时间推断城市、缩略图网格与大图预览、多存储卷来源提示和复制进度／速度显示。主应用仅依赖 Swift 与 Apple 系统框架，并随资源打包 GeoNames／CLDR 离线城市文本数据（见 [依赖说明](DEPENDENCIES.md)）。商店签名、权限与包验证以 [APP_STORE_BUILD.md](APP_STORE_BUILD.md) 为准，待提交文案见 [APP_STORE_LISTING.md](APP_STORE_LISTING.md)。
 
 发布前运行核心、AppModel、地点解析与打包的离线检查，检查公开源码范围，再构建并审计最终签名包。离线测试不能替代真机验收：至少验证日期边界、GPS／未知位置、逐项选择、原格式文件、完整实况／仅静态、独立视频，以及断连、目录变化与取消。未完成的项目必须明确记录，不得沿用旧版本的真机结论。
 

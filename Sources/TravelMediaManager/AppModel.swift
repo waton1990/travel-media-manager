@@ -81,6 +81,15 @@ struct ArchivePreview {
     }
 }
 
+/// Session-revealed folders from recently completed imports, shown in the
+/// sidebar so a dismissed completion panel can still be reopened in Finder.
+struct RecentImport: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let folderName: String
+    let path: String
+    let date: Date
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase { case idle, scanning, ready, archiving, succeeded, failed, cancelled }
@@ -134,6 +143,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var excludedKnownAssetIDs = Set<String>()
     @Published private(set) var resumeStatus: ArchiveResumeStatus?
     @Published private(set) var keptResume = false
+    @Published private(set) var recentImports: [RecentImport] = []
+
+    private static let recentImportsKey = "recentImports.v1"
+#if DEBUG
+    var debugThumbnailProvider: ((String) -> NSImage?)?
+#endif
 
     private var plan: ArchivePlan?
     private var fullDeviceReport: DeviceScanReport?
@@ -149,6 +164,10 @@ final class AppModel: ObservableObject {
     private var thumbnailCache: [String: NSImage] = [:]
 
     init() {
+        if let data = UserDefaults.standard.data(forKey: Self.recentImportsKey),
+           let saved = try? JSONDecoder().decode([RecentImport].self, from: data) {
+            recentImports = Array(saved.prefix(6))
+        }
         phone.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &observers)
         phone.$selectedDeviceID.removeDuplicates().dropFirst().sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.phoneCatalogChanged() }
@@ -369,6 +388,9 @@ final class AppModel: ObservableObject {
     /// are always returned; fresh USB fetches pause while a task is busy so
     /// copying never competes with thumbnail requests.
     func thumbnail(forAssetID assetID: String, maxPixelSize: Int = 160) async -> NSImage? {
+        #if DEBUG
+        if let debugThumbnailProvider { return debugThumbnailProvider(assetID) }
+        #endif
         let bucket = maxPixelSize > 200 ? 480 : 160
         let key = "\(assetID):\(bucket)"
         if let cached = thumbnailCache[key] { return cached }
@@ -668,6 +690,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Returns from a finished scan preview to the editable trip form without
+    /// marking the previous scan as cancelled or showing an error banner.
+    func resetForNewSettings() {
+        guard !isBusy else { return }
+        invalidatePreview()
+    }
+
     private func invalidatePreview() {
         guard !isBusy else { return }
         let hadDeviceSession = phonePlanDeviceID != nil && phase == .ready
@@ -777,6 +806,12 @@ final class AppModel: ObservableObject {
         self.result = result
         completedFiles = result.fileCount
         phase = .succeeded
+        let entry = RecentImport(id: UUID(), folderName: result.targetURL.lastPathComponent,
+                                 path: result.targetURL.path, date: Date())
+        recentImports = Array(([entry] + recentImports.filter { $0.path != entry.path }).prefix(6))
+        if let data = try? JSONEncoder().encode(recentImports) {
+            UserDefaults.standard.set(data, forKey: Self.recentImportsKey)
+        }
         destinationValidated = false
         isCancelling = false
         task = nil
@@ -845,6 +880,75 @@ final class AppModel: ObservableObject {
     private var lastSpeedSampleTime: TimeInterval?
     private var lastSpeedSampleBytes: Int64?
 }
+
+#if DEBUG
+@MainActor
+extension AppModel {
+    /// Seeds a realistic scanned iPhone selection for Xcode previews and local
+    /// UI rendering. Compiled out of release builds.
+    func seedPreviewDeviceSelection(groups: [DevicePlaceGroup], selectedGroupIDs: Set<String>,
+                                    selectedUnknownAssetIDs: Set<String>,
+                                    excludedKnownAssetIDs: Set<String>, destination: URL,
+                                    startDate: Date, endDate: Date) throws {
+        self.sourceKind = .iphone
+        self.startDate = startDate
+        self.endDate = endDate
+        self.timeZoneIdentifier = "Asia/Tokyo"
+        self.travelName = "关西红叶五日"
+        self.destinationURL = destination
+        self.locationGroups = groups
+        self.selectedGroupIDs = selectedGroupIDs
+        self.selectedUnknownAssetIDs = selectedUnknownAssetIDs
+        self.excludedKnownAssetIDs = excludedKnownAssetIDs
+        let allIDs = Set(groups.filter { !$0.isUnknown }.map(\.id))
+        let allUnknownIDs = Set(groups.filter(\.isUnknown).flatMap { $0.assets.map(\.id) })
+        let request = DeviceArchiveRequest(name: travelName, start: CaptureDay(date: startDate),
+                                           end: CaptureDay(date: endDate), destination: destination,
+                                           timeZoneIdentifier: timeZoneIdentifier)
+        var items: [DeviceMediaItem] = []
+        for asset in groups.flatMap(\.assets) {
+            let companionSet = asset.fileIDs.count == 2 ? Set(asset.fileIDs) : []
+            for fid in asset.fileIDs {
+                let isCompanionVideo = asset.fileIDs.count == 2 && fid != asset.fileIDs[0]
+                let kind: MediaKind = isCompanionVideo ? .video : asset.kind
+                let size: Int64 = kind == .photo ? 12_000_000 : (isCompanionVideo ? 9_000_000 : 150_000_000)
+                items.append(DeviceMediaItem(id: fid, name: isCompanionVideo ? "\(asset.id)-LIVP.MOV" : asset.name,
+                                             kind: kind, size: size, captureDay: asset.captureDay,
+                                             dateBasis: "EXIF", companionIDs: Array(companionSet.subtracting([fid]))))
+            }
+        }
+        let base = DeviceScanReport(request: request, deviceID: "preview", deviceName: "iPhone 18 Pro Max",
+                                    files: items, issues: [], outsideRangeCount: 0, ignoredCount: 0)
+        fullDeviceReport = try DevicePlaceSelection.report(
+            from: base, groups: groups, selectedGroupIDs: allIDs,
+            selectedUnknownAssetIDs: allUnknownIDs, livePhotoImportMode: .complete,
+            excludedKnownAssetIDs: [])
+        plan = nil
+        preview = nil
+        updateDeviceSelection()
+        phonePlanDeviceID = phone.selectedDeviceID
+        phonePlanCatalogRevision = phone.catalogRevision
+        phase = .ready
+    }
+
+    /// Seeds archive progress/completion states for modal previews.
+    func seedPreviewArchiveState(phase newPhase: Phase, progress: ArchiveProgress?, result: ArchiveResult?,
+                                 copiedBytes: Int64? = nil, totalCopyBytes: Int64? = nil) {
+        phase = newPhase
+        archiveProgress = progress
+        self.result = result
+        if let p = progress {
+            archiveTotalCopyBytes = max(p.totalBytes / 2, 1)
+            archiveCopiedBytes = min(p.completedBytes, archiveTotalCopyBytes)
+            archiveCopySpeedMBps = p.stage == .copying ? 31.4 : nil
+            completedFiles = p.completedFiles
+        }
+        if let copiedBytes { archiveCopiedBytes = copiedBytes }
+        if let totalCopyBytes { archiveTotalCopyBytes = totalCopyBytes }
+        if let r = result { completedFiles = r.fileCount }
+    }
+}
+#endif
 
 private final class ProgressThrottle: @unchecked Sendable {
     private let lock = NSLock()

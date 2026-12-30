@@ -1,6 +1,22 @@
 # 商店沙盒候选构建
 
-## 2026-12-27：多卷提示与导入提速 build19（当前候选）
+## 2026-12-30：全新界面与新图标 build 20（当前候选）
+
+当前构建配置为 **0.3.4 / build20，macOS 14.0 或更新版本**。在 build 19 的功能基础上，build 20 落地新版视觉设计并更换应用图标，核心归档、公开 USB 通道、断点续传与权限边界不变：
+
+- **三栏布局**：左侧 208pt 步骤栏（1 旅行信息／2 选择素材／3 导入与校验）与“本次旅行”摘要、底部“来源提示”图例或“最近导入”；中间工作区（浅灰画布 #F4F5F7 自适应暗色＋纯白卡片）；右侧 296pt 固定“导入预览／快速查看”检查器，底部固定主操作按钮与安全提示。默认窗口尺寸改为 **1240×800**（最小 1080×700），顶部工具栏 `.principal` 位置放 iPhone／文件夹分段切换或本次旅行摘要按钮。
+- **旅行信息表单**：标签左置的白卡分组行（旅行名称、日期范围、拍摄时区、素材来源、保存到），来源与保存位置改为整块可点卡片；联网补查改为白卡右侧开关样式（仍默认关闭、仅向 Apple 地理编码发送未命中坐标）。文件夹预统计、LRF 忽略说明与多存储卷改选提示完整保留。
+- **城市卡片与独立详情页**：城市改为封面缩略图卡片网格（勾选框只选本机拍摄、推断角标、三色来源计数、蓝色选择进度条、3 张小缩略图与“全选本城”）；点击封面／城市名进入城市详情页（左侧城市切换列、只选本机拍摄／全选本城（含排除）／全不选、按拍摄时间排序开关、缩略图网格与底部“已排除”折叠区）。点放大镜在右侧「快速查看」面板展示大图与判断依据，替代原 `.popover` 大图。
+- **进度与结果模态面板**：扫描和复制／校验期间在主窗口上覆盖居中模态卡（圆环百分比、两阶段指示、已复制 X/Y GB、速度、预计剩余、当前文件与取消任务），主窗口不可误操作；完成、失败或取消（从归档转入）弹出结果面板，完成态显示文件总数与大小、目标文件夹卡、照片／视频／实况照片组数／用时及“在 Finder 中打开／完成”。`AppModel` 新增本地 `recentImports`（UserDefaults 键 `recentImports.v1`，最多 6 条文件夹名与路径）和 `resetForNewSettings()`。
+- **新图标与资源**：`packaging/AppIcon.icns` 与 `assets/icon.png` 更换为墨绿「文件夹＋照片卡＋橙色导入箭头」图标（icns 经 `iconutil` round-trip 校验），`assets/app-preview.png` 更新为新版界面图。包内资源清单与 build 15～19 完全一致（不新增资源文件、不新增权限、无第三方库）；`Tests/StorePackagingTests/test_verify_store_app.py` 的构建号断言同步改为 20。`AppModel.swift` 内含仅在 `#if DEBUG` 生效的预览种子方法，release 编译不包含。
+
+**2026-12-30 本地离线检查与测试通过 318 项**：核心 162 项（`swift test --disable-sandbox --disable-xctest --enable-swift-testing`，脚本内默认调用因工作环境沙盒嵌套 `sandbox-exec` 受限，改用 `--disable-sandbox` 通过）、AppModel 90 项、地点解析 29 项、商店打包 37 项；`python3 scripts/check-public-release.py` 通过（89 个公开文件，含新 `AppIcon.icns` 与 `icon.png`、`app-preview.png` 大小检查）。release 编译通过。
+
+**2026-12-30 签名、打包与运行验证**：按 `build-store-app.sh` 相同步骤组装 `.app` 并以 Developer ID Application（`9E6BAC02…3B95`）＋ hardened runtime＋安全时间戳＋`store-app.entitlements` 签名，`scripts/verify-store-app.py` 通过（本地沙盒候选与 1 个 Mach-O）；实际 `open` 启动后通过 `lsappinfo` 核对 `sandboxed`、版本 `20`、bundle ID 正确、前台窗口正常渲染，Dock 新图标显示正常（完整 iPhone 导入落盘未在本轮真机执行）。随后用 `package-store-distribution.py` 与 3rd Party Mac Developer Application／Installer 证书生成商店分发包：`outputs/store-distribution/0.3.4-build20/TravelMediaManager-0.3.4-build20-MacAppStore.pkg`（4,926,196 字节，SHA-256 `86694a3d40a5b254af7ece975511753267b50e18e1739f5284d67f36d96b046a`，`profileEmbedded: false`，`uploaded: false`）。本机未配置该 App 的 Mac App Store 分发描述文件：直接提交 App Store 审核通常不需要嵌入描述文件，但若要开启 TestFlight 仍需另行准备 profile（参见 build 12 的 ITMS-90889 记录）。商店截图候选已导出到 `outputs/store-distribution/0.3.4-build20/screenshots/`（5 张 2560×1600，由真实 SwiftUI 视图用虚构演示数据渲染），尚未上传 App Store Connect。
+
+**真机验收边界**：build 20 已验证本机沙盒启动、界面布局与配色、图标；build 13 的小样本实况／静态导出、build 16／18 的扫描与城市勾选记录见旧节。build 14～20 的完整导入落盘、断点续传真机恢复、RAW 元数据、离线城市匹配准确性与按时间推断效果仍须在最终提交包上补测。
+
+## 2026-12-27：多卷提示与导入提速 build19（历史候选）
 
 当前构建配置为 **0.3.4 / build19，macOS 14.0 或更新版本**。在 build16～18 的基础上（扫描范围与会话稳定性、城市直选与同名消歧、无定位时间推断、公开缩略图网格与非标准关联处理），build19 新增：文件夹来源选择后立刻预统计媒体文件数／总大小／被忽略 LRF 数量与空间（纯目录 stat）、`/Volumes` 下其他带 `DCIM`/`DJI` 的相机存储卷提示与一键改选、选择目录默认打开上次来源的上一级目录、复制进度显示已复制 X/Y GB／实时 MB/s／预计剩余时间；断点记录落盘间隔由 8 MB 提高到 256 MB（取消／出错时仍精确保存当前偏移），SHA-256 改用零拷贝视图。界面补充解释 LRF 为 DJI 低清代理视频（非 LUT）并显示忽略数量。这些改动不新增沙盒权限、不恢复旧 USB helper 或内部照片数据库访问、不新增第三方组件；包资源清单与 build15 相同（新增资源仅 `offline-cities.txt`，build15 已列入）。
 
@@ -105,7 +121,7 @@ python3 scripts/package-store-distribution.py \
 ```sh
 python3 scripts/package-store-distribution.py \
   "outputs/app-store/旅行素材管家.app" \
-  --output "outputs/store-distribution/0.3.4-build19" \
+  --output "outputs/store-distribution/0.3.4-build20" \
   --app-identity "应用分发证书 SHA-1" \
   --installer-identity "安装包分发证书 SHA-1" \
   --team-id "团队 ID"

@@ -921,3 +921,16 @@ extension IPhoneSource: @preconcurrency ICDeviceBrowserDelegate, @preconcurrency
         self.camera === camera && !closingSession && metadataFile === item
     }
 }
+
+#if DEBUG
+@MainActor
+extension IPhoneSource {
+    func seedPreviewPhone(name: String) {
+        devices = [ConnectedPhone(id: "preview-phone", name: name)]
+        selectedDeviceID = "preview-phone"
+        isReady = true
+        isDiscovering = false
+        statusMessage = "已连接 · 已信任"
+    }
+}
+#endif
