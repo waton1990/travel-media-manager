@@ -19,7 +19,7 @@
 | 连接流程 | 从扫描到选择和归档保持同一公开会话；所选素材被移除、改名或断线时使当前计划失效并要求重新扫描（扫描期间新增无关文件只给非阻止提示）；取消可结束读取。 |
 | 真机验收 | build 13（2026-11-17）在一套设备上完成日期筛选、“位置未知”逐项选择及完整实况 3 文件／仅静态 2 文件的小样本导出，新文件与既有本地基线逐字节一致。build 16／18（2026-12-23）在同一类设备上核对扫描、来源判定、城市分组、缩略图显示与城市勾选：选定 3 天范围约 3 秒返回 27 项素材／43 个文件；选定 7 天范围约 1.6 秒返回 469 项，全选后无阻止问题、准备阶段通过；界面中大坂 75/87 勾选正确、缩略图网格渲染正常、导入按钮可用（该轮未点击导入落盘）。build 14～19 的完整导入落盘、断点续传、RAW 元数据、离线城市匹配准确性与按时间推断效果仍未完成真机验证。 |
 | 签名与打包 | 2026-12-30 离线检查 318 项（核心 162、AppModel 90、地点解析 29、打包 37）与公开源码检查（89 个文件）通过；按 `build-store-app.sh` 相同步骤生成 Developer ID 沙盒候选并通过 `verify-store-app.py`；该沙盒候选已在本机实际启动（`lsappinfo` 确认 sandboxed、Version 20、窗口与 Dock 新图标正常）。用 `package-store-distribution.py` 与 3rd Party Mac Developer Application／Installer 证书生成 `outputs/store-distribution/0.3.4-build20/TravelMediaManager-0.3.4-build20-MacAppStore.pkg`（SHA-256 `86694a3d…6b046a`，本地校验通过，未上传）。商店签名包尚未完成完整 iPhone 导入落盘真机验收。 |
-| 已有后台资料 | build 12 时已保存“未收集数据”、4+、内容版权 No 和两张文件夹来源截图；后台描述、审核说明、隐私政策页面和截图尚未更新到 build 20，未声称已更新后台。 |
+| 已有后台资料 | build 12 时已保存“未收集数据”、4+、内容版权 No 和两张文件夹来源截图；后台描述、审核说明、隐私政策页面和截图尚未更新到 build 20，未声称已更新后台。注意后台 Review Notes 上限为 4000 字符，请使用下方“直接粘贴版”（或导出文件 `ReviewNotes-EN.txt`），不要直接粘贴详细参考长版。 |
 | 许可与打包 | 主应用仅使用 Apple 系统框架，不分发旧 Python USB 运行库；保留本项目 GPL 许可与通知。最终包仍须核对无旧运行库及第三方二进制残留。 |
 
 现有后台两张商店截图来自 build 12 时期的文件夹来源流程，提交前须替换。本地已准备好 5 张基于新版真实 SwiftUI 界面渲染（2560×1600、虚构演示数据）的截图：`outputs/store-distribution/0.3.4-build20/screenshots/` 下的 `01-trip-info`、`02-city-cards`、`03-city-detail-quicklook`、`04-import-progress`、`05-import-complete`；如需真实手机连接或真实导入结果截图，可在真机验收时另行替换补充。构建和验收记录见 [APP_STORE_BUILD.md](APP_STORE_BUILD.md)。
@@ -60,6 +60,28 @@
 ## 审核说明草稿
 
 以下仅为准备发送的英文 Review Notes，记录已完成的验收及其边界。**最终商店提交包尚未在真机运行，尚未上传或重新提交；本地文档尚未更新到后台。**
+
+### 直接粘贴版（符合后台 4000 字符上限，当前 3773 字符）
+
+下方纯文本也已单独导出为 `outputs/store-distribution/0.3.4-build20/ReviewNotes-EN.txt`，可直接复制到 App Store Connect 的 Review Notes。末段末尾保留了 build 20 完整导入仍在补测的诚实说明；真机补测完成后建议按实测结果改写最后一句。
+
+```text
+Travel Media Manager copies user-selected travel photos/videos into a new folder. It never modifies or deletes sources, needs no login, and requires macOS 14+.
+
+Guideline 2.4.5(i) fix (rejection of build 12): the temporary SBPL exception for /private/var/run/usbmuxd is removed. iPhone access uses only public ImageCaptureCore APIs; it never accesses usbmuxd or the internal Photos database, and bundles no Python helper (one Mach-O). Sandbox entitlements: user-selected read/write, device.usb, photos-library, and network.client (only for an off-by-default geocoding switch). Output goes only into the user-chosen folder.
+
+Test 1 - Folder import: click "文件夹" (Folder) in the toolbar. Enter a trip name and dates, pick source and destination folders, then click "扫描素材" (Scan). The source card shows media count, size and ignored LRF count (stat only). LRF is DJI low-res proxy video (not a LUT), ignored with LRV/THM/AAE. RAW and action-camera formats work; other /Volumes volumes with DCIM/DJI get a switch hint. Click "导入所选素材" (Import): a modal card shows %, Copy/Verify stage, GB copied, speed, time left and Cancel. Interrupted runs keep a hidden journal and partials in the travel folder; rescanning the same selection offers "继续导入" (Resume) or "放弃断点" (Discard). Duplicate names get -2/-3 suffixes; existing files are never overwritten.
+
+Test 2 - iPhone import: connect via USB, unlock, trust Mac and allow prompts. If still restricted, open Photos on iPhone and complete system authentication (Face ID stays on). Choose "iPhone" in the toolbar, click "查找设备" (Find Devices; one USB iPhone auto-selects). Enter name, dates, time zone and destination, then click "扫描素材". Keep phone unlocked and connected. Scanning prefilters catalog creation dates (+/-7 days) and reads metadata only near trip dates. City cards show cover thumbnails; nothing is selected by default. Card checkbox = "captured here" only; "全选本城" = whole city (includes excluded/review). "一键选本机拍摄", "全选城市", "清空勾选" and name filter are provided. Tap a cover or city name for detail view: thumbnail grid, city switcher, sort-by-time and collapsed Excluded section. Tap thumbnails to select; tap a magnifier for the right Quick Look inspector (preview, date, origin reason, GPS, inference). Live Photo mode ("完整实况" / "仅静态照片") switches without rescanning. A completion summary offers "在 Finder 中打开" (Open in Finder). Build 20 UI: three-column layout (left steps sidebar with local Recent Imports of max 6 folder names/paths in UserDefaults only, never uploaded), modal panels, new app icon. No new entitlements or binaries.
+
+Thumbnails & Live Photos: thumbnails use public ICCameraFile preview data (no original download; max 2 concurrent; paused when busy; RAM cache only). Only 1-photo + 1-video groups are Live Photos (pairing verified after copy). Edited copies (IMG_E0957) list as independent files. Invalid/out-of-range dates skip the file without blocking others.
+
+Origin hints & cities (on device): origin labels are advisory EXIF/QuickTime hints, not Apple's official classification; they never block selection. GPS matches a bundled GeoNames offline index locally (approximate, within 150 km). The opt-in switch sends only unmatched coordinates to Apple CLGeocoder, never media. Unlocated items use time-based inference (36 h same city, else nearer side within 12 h), marked "推断" and reversible; others stay in Unknown Location. No developer servers or tracking.
+
+Device history (iPhone 18 Pro Max, iOS 27.0.1): Nov 17 (build 13) sample exported 3 files (complete) / 2 (still-only), byte-identical to baselines. Dec 23 (builds 16/18): scans of 27 and 469 items (~3 s / ~1.6 s), selection and thumbnails verified. Build 20 passed sandboxed launch checks; full import of build 20 is being re-verified.
+```
+
+### 详细参考版（11,000+ 字符，超过后台 4000 字符上限，仅供核对细节，勿整段粘贴）
 
 Travel Media Manager is a macOS utility that copies user-selected travel media into a new user-selected folder. It does not modify or delete source media. There is no app account or login. This version requires macOS 14 or later.
 
